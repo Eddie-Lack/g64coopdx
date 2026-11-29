@@ -329,7 +329,7 @@ the numbers.
 | Path arrivals, water event stamps, edge slots | 64, 16, (30 enemies, 4 platforms, 16 confined) | `platform.c:70`, `water.c:68`, `puzzle.c:66-70` | | V |
 | HUD stat slots | 9 | `weemitt/include/enums.h:459` | | V |
 | Cameos per script | 20 items (`items[0x14]`) | `weemitt/include/cameo.h:25` | | V |
-| Console memory | Heap sizes above are for the 4 MB console. Glovebox's builder has `--expansion`, a mod that may use the Expansion Pak (the emulator always has it) | Glovebox `CLAUDE.md` | | I (not checked in Glovebox code) |
+| Console memory | Heap sizes above are for the 4 MB console. Glovebox's builder has `--expansion`, a mod that may use the Expansion Pak (the emulator always has it) | Glovebox `ROBOTS.md` | | I (not checked in Glovebox code) |
 
 How the measurements were made: `gdb` on `weemitt/build/headless/weemitt` with the player's own ROM, kept outside every
 repository (not copied, not committed). A breakpoint at `main.c:578` (`CleanupAndSendDisplayList`) printed
