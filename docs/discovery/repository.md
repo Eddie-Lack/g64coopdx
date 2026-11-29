@@ -8,7 +8,7 @@ discovery, the brute forcer, the baseline, an instance, a game change and a phas
 source or measured here, and **INFERRED** means concluded from that ([README.md](README.md#method)).
 
 The layout, the build's targets and the draft CLAUDE.md below are what the discovery proposed. The repository's own
-`CLAUDE.md` says where things are now ("Where things go") and which commands exist ("Everyday work").
+`ROBOTS.md` says where things are now ("Where things go") and which commands exist ("Everyday work").
 
 ## Layout
 
