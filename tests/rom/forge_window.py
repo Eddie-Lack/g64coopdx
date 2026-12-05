@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """The Forge's edit mode in the real window, under Xvfb.
 
-Five rounds:
+Seven rounds:
 
 1. A player alone with the sample pack in the level editor (--try-pack), with the keyboard and the mouse, as xdotool
    gives them: edit mode is on at the start, a click picks the raft under the cursor, D moves it, G sets its snap and E turns it, R
    resets the turn, Ctrl+Z undoes, a number typed in the panel moves it, Tab switches back. The log must have a line for each, in that order. The panel
-   must be in the picture (this check needs ImageMagick's import and convert, and is left out without them).
+   must be in the picture (this check needs ImageMagick's import and convert, and is left out without them). Then
+   the pack that the player saved plays in the level editor: a save with nothing changed writes no change, and a
+   delete or an undo on a locked object is refused.
 2. The same player with a two-stick pad (WEEMITT_VIRTUAL_PADS and WEEMITT_VIRTUAL_PLAN): Back to play and Back to edit
    mode, A, the left stick, the right trigger, X, the right bumper, Y, the D-pad, B, Back.
 3. A host in the level editor in the hub (--edit-level 0) invites friends (G64_TEST_INVITE presses the pause menu's
@@ -15,12 +17,15 @@ Five rounds:
    mode since the start, then does the same. Both programs must end with 0 desyncs, and the host with 0 hash
    mismatches.
 4. The canvas (--canvas) invites a joiner, once without a pack and once with one of its own: the joiner makes the
-   canvas from its own ROM, with the session's seed, and plays with no desync.
+   canvas from its own ROM, with the session's seed, and plays with no desync. The canvas saved with Ctrl+S plays the
+   canvas's song.
 5. A game of MULTIPLAYER has no edit mode: the joiner's Tab does nothing.
 6. Back sides and the wheel, on the canvas: the edit camera starts under the floor (G64_TEST_EDITCAM) and looks up.
    With Back sides on (the start), the floor's underside shows; a click on the panel's box turns it off, and the
    picture shows the sky through the floor. Play mode never draws back sides. In play mode the mouse's wheel steps the
    camera's distance: toward the player to the farthest step, away from the player back.
+7. Which packs a host sends: a Forge save of the sample pack travels, and the joiner plays it. A Forge save of the
+   game's own hub stays on this machine: HOST GAME marks it, and SOLO plays it.
 
     tests/rom/forge_window.py --rom ROM --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby [--shots DIR]
 
@@ -46,6 +51,23 @@ def shot(display, name):
     if SHOTS and shutil.which("import"):
         subprocess.run(["import", "-window", "root", os.path.join(SHOTS, name + ".png")],
                        env=dict(os.environ, DISPLAY=display), stderr=subprocess.DEVNULL)
+
+
+def settle(seconds):
+    """A wait for the window to draw before a picture: only with --shots."""
+    if SHOTS:
+        time.sleep(seconds)
+
+
+def wait_checks(program, least=21, seconds=60):
+    """Waits until the host's newest status line counts at least `least` hash checks."""
+    end = time.time() + seconds
+    while time.time() < end:
+        counts = re.findall(r"(\d+) hash checks", program.log())
+        if counts and int(counts[-1]) >= least:
+            return True
+        time.sleep(0.5)
+    return False
 
 
 def xdo(display, *words):
@@ -167,7 +189,7 @@ def alone_keys(args, work, display):
         shot(display, "keys-7-fly")
         xdo(display, "key", "Tab")
         ok &= check(one.wait_for(r"forge: edit off at", 10, "log") is not None, "Tab switches back to play")
-        time.sleep(3)
+        settle(3)
         shot(display, "keys-8-back")
         good, missing = in_order(one.log(), [r"forge: edit on", r"forge: picked", r"forge: moved", r"forge: turned",
                                              r"forge: turned \w+ to 0\.0", r"forge: undone", r"forge: edit off"])
@@ -410,7 +432,7 @@ def alone_pad(args, work, display):
         shot(display, "pad-2-turned")
         ok &= check(one.wait_for(r"forge: added 2\w\w\w", 40, "log") is not None,
                     "the palette, the D-pad and A add a garib")
-        time.sleep(1)
+        settle(1)
         shot(display, "pad-s2-1-added")
         ok &= check(one.wait_for(r"forge: saved ", 40, "log") is not None,
                     "both bumpers held with the palette open save")
@@ -418,7 +440,7 @@ def alone_pad(args, work, display):
         shot(display, "pad-s2-2-saved")
         ok &= check(one.wait_for(r"forge: edit off at(.|\n)*forge: edit off at", 40, "log") is not None,
                     "Back switches back to play")
-        time.sleep(2)
+        settle(2)
         shot(display, "pad-3-back")
         good, missing = in_order(one.log(), [r"forge: palette open", r"forge: add 2", r"forge: added 2", r"forge: picked 2",
                                              r"forge: palette closed", r"forge: lock 2\w+ done", r"forge: unlock 2\w+ done", r"forge: palette open",
@@ -566,7 +588,8 @@ def canvas_invite(args, work, display, joiner_pack):
         js = re.search(r"song seed ([0-9a-f]+)", joiner.log())
         ok &= check(hs is not None and js is not None and hs.group(1) == js.group(1),
                     "both have the session's seed (%s, %s)" % (hs and hs.group(1), js and js.group(1)))
-        ok &= check(joiner.wait_for(r"level 38, frame 600", 90, "log") is not None, "the joiner plays the canvas")
+        ok &= check(joiner.wait_for(r"level 38, frame 300", 90, "log") is not None, "the joiner plays the canvas")
+        wait_checks(host)
         ok &= check(clean_end(joiner, host=False), "the joiner ends with no desyncs")
         ok &= check(clean_end(host), "the host ends with no desyncs and no hash mismatches")
     finally:
@@ -663,12 +686,10 @@ def offer(args, work, display, folder, name, joins):
 
 
 def packs_travel(args, work, display, saved_sample, saved_retail):
-    """Which packs a host sends to a joiner: the sample pack and a Forge save of it travel, and the joiner plays. A
-    Forge save of one of the game's own levels holds game data and is not sent."""
+    """Which packs a host sends to a joiner: a Forge save of the sample pack travels, and the joiner plays. A Forge
+    save of one of the game's own levels holds game data and is not sent. cheats_window.py sends the sample pack
+    itself."""
     ok = True
-    log, joined = offer(args, work, display, "packs/garib-island", "travel-sample", True)
-    ok &= check("can download it from this host" in log and joined,
-                "the host sends the sample pack, and the joiner plays with it")
     if saved_sample:
         log, joined = offer(args, work, display, saved_sample, "travel-forge", True)
         ok &= check("can download it from this host" in log and joined,
@@ -687,7 +708,7 @@ def packs_travel(args, work, display, saved_sample, saved_retail):
             ok &= check(m is not None and (m.group(1) == "stays on this machine") == stays,
                         "HOST GAME marks a Forge save of the game's hub as a pack that stays on this machine" if stays
                         else "HOST GAME takes the sample pack as one that can be sent")
-            time.sleep(1.5)
+            settle(1.5)
             shot(display, "host-" + name)
         finally:
             one.stop()

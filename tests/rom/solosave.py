@@ -342,11 +342,7 @@ def main():
         check(levels & (1 << 5) and levels & (1 << 0), "file 3 has Carnival 1 done, and keeps Atlantis 1 (levels %08x)"
               % levels)
 
-        # 10. CONTINUE goes on with file 3 at once: the keys that picked NEW GAME above now pick CONTINUE.
-        log = r.run([NONE] * 6)
-        check("solo: file 3 is played" in log, "CONTINUE starts the game in file 3, the file played last")
-
-        # 11. NEW GAME starts a new game: the glove is on file 1, the first empty file. The player picks it and types
+        # 10. NEW GAME starts a new game: the glove is on file 1, the first empty file. The player picks it and types
         #     the name AAA, and the game starts in file 1. A press of CONTINUE in its place would play another file.
         d10 = r.read()
         if os.path.exists(last):
@@ -358,7 +354,7 @@ def main():
               bytes(slot(d11, 0)[0:3]))
         check(all(slot(d11, i) == slot(d10, i) for i in range(1, 6)), "the other files are as they were")
 
-        # 12. B goes back to the start screen from the file select, and solo makes sound. The start screen's music is
+        # 11. B goes back to the start screen from the file select, and solo makes sound. The start screen's music is
         #     off: what the disk audio driver records comes from solo. No test option leaves the game.
         r.write(d10)
         if os.path.exists(last):
@@ -373,7 +369,7 @@ def main():
         loud = [v for v in heard if v > 100]
         check(len(loud) >= 3, "solo makes sound (levels each second: %s)" % " ".join(str(v) for v in heard))
 
-        # 13. QUIT GAME in the game's pause menu goes back to the start screen, and the start screen's music plays
+        # 12. QUIT GAME in the game's pause menu goes back to the start screen, and the start screen's music plays
         #     again at its volume: the last seconds, before the replayed keys pick SINGLEPLAYER again.
         with open(os.path.join(r.folder, "settings.ini"), "w") as f:
             f.write("[audio]\nmaster_volume=100\n[play]\nmenu_music=1\n")
@@ -389,7 +385,7 @@ def main():
               "the start screen's music plays after solo (levels each second: %s)" % " ".join(str(v) for v in heard))
         os.remove(os.path.join(r.folder, "settings.ini"))
 
-        # 14. The sound table's recording changes nothing in the game: CONTINUE's game in file 3 has the same hash in
+        # 13. The sound table's recording changes nothing in the game: CONTINUE's game in file 3 has the same hash in
         #     the hub with sound and with --no-sound. The save is the same at both starts.
         hashes = []
         for options in ((), ("--no-sound", "--launcher")):

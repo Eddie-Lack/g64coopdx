@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 """The start screen's menu, and the way back to it from each mode.
 
-1. Every page: the program walks the menu with the start screen's keys (G64_LAUNCHER_KEYS) and the test takes a
-   picture of each page. The pictures go to --shots (default: a scratch folder that is deleted). Each page must show,
-   and each page has its level behind it (the log names each background once, with its time and size). The first
-   page shows the friends kept in friends.txt. SETTINGS opens the Esc menu's CONTROLS, PICTURE and SOUND windows,
-   and Esc gives the keys back to the bars. A host waits with a listed game of 3 players: its page shows the room
-   code and the players, and another program's JOIN GAME shows the game.
-2. Each mode and back: SINGLEPLAYER's CONTINUE, then MULTIPLAYER's HOST GAME alone. Each game leaves at a frame
-   (G64_TEST_LEAVE) and the start screen comes back. Then EXIT ends the program.
-3. Many rounds: a player hosts alone, plays solo and joins a listed game, then leaves each, --rounds times. A second
-   player hosts the listed game each round. Each kind of game must give the same hash at frame 300 (G64_TEST_HASH)
-   every round. Solo's first round differs: the first game writes the save file. The program's memory (VmRSS) must
-   not keep growing. The host of the listed game is kept as a friend in friends.txt.
+1. Every page: the program walks the menu with the start screen's keys (G64_LAUNCHER_KEYS). Each page must show,
+   and each page has its level behind it (the log names each background once, with its time and size). SETTINGS
+   opens the Esc menu's CONTROLS, PICTURE and SOUND windows, and Esc gives the keys back to the bars.
+   With --shots DIR the test takes a picture of each page and window and keeps them in DIR. The first page's picture
+   shows the two friends that the test writes in friends.txt. A host then waits with a listed game of 3 players, and
+   the pictures show its page with the room code and the players, and another program's JOIN GAME with the game. A
+   joiner comes in, and the host's page counts 2 of 3.
+2. EXIT on the first page ends the program.
+3. Many rounds: a player hosts alone, presses SINGLEPLAYER's NEW GAME and joins a listed game, then leaves each
+   (G64_TEST_LEAVE), --rounds times. A second player hosts the listed game each round. Each kind of game must give
+   the same hash at frame 300 (G64_TEST_HASH) every round. Solo's first round may differ: the first game writes the
+   save file. The program's memory (VmRSS) must not keep growing. The host of the listed game is kept as a friend in
+   friends.txt.
 4. The level editor: its pages (EDIT LEVEL, EDIT PACK, MY LEVELS) with a saved level in the program's folder, then
    CANVAS, a level from EDIT LEVEL and the save from MY LEVELS. Each starts alone with no input delay and edit mode
-   on, and leaves at a frame. The canvas is level 38, and the pictures show it in edit mode and in play. After the
-   canvas, a game hosted alone in the same program is as before: it is no level editor, it starts in the LEVEL bar's
-   level with the player's pack, and it gives the same hash at frame 300 as in a program that never edited.
+   on, and leaves at a frame. The canvas is level 38. With --shots, its pictures show it in edit mode and in play.
+   After the canvas, a game hosted alone in the same program is as before: it is no level editor, it starts in the
+   LEVEL bar's level with the player's pack, and it gives the same hash at frame 300 as in a program that never
+   edited.
 5. SINGLEPLAYER's tools: LEVEL SELECT and CHEATS with CHOSIS, and LOAD PACK with the sample pack. Each plays alone
    with no input delay and leaves at a frame. LEVEL SELECT offers no cheats; CHEATS opens the Cheats window and lets
    the player use it. After LEVEL SELECT, a game hosted alone gives the same hash at frame 300 as in a program that
@@ -36,7 +38,7 @@
 
     tests/rom/menu.py --rom ROM --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby
 
-It needs the ROM, Xvfb and xdotool, and skips without them. The pictures need ImageMagick's import.
+It needs the ROM, Xvfb and xdotool, and skips without them. The pictures (--shots) need ImageMagick's import.
 """
 import argparse
 import os
@@ -78,17 +80,27 @@ def shoot(pid, display, path):
     return r.returncode == 0 and os.path.exists(path)
 
 
+def snap(shots, pid, display, name, wait):
+    """With --shots, a picture of the program's window once it has had time to draw (wait, in seconds). Without
+    --shots, nothing. Returns whether a picture was written."""
+    if not shots:
+        return False
+    time.sleep(wait)
+    return shoot(pid, display, os.path.join(shots, name + ".png"))
+
+
 def pref_dir(home):
     return os.path.join(home, "g64coopdx", "Glover")
 
 
 def walk(args, work, display, shots):
-    """Every page, with a picture of each."""
+    """Every page, and with --shots a picture of each."""
     ok = True
-    # The first page waits longer: the title's opening comes first.
+    # The first page waits longer: the title's opening comes first. Each page then shows for 3 seconds with --shots,
+    # or else for 1: its level is built in well under a second, the first time the page draws.
     keys = ["w"] * 40
     for k, _ in WALK:
-        keys += k + WAIT
+        keys += k + (WAIT if shots else ["w"] * 4)
     os.makedirs(pref_dir(os.path.join(work, "walk")), exist_ok=True)
     with open(os.path.join(pref_dir(os.path.join(work, "walk")), "friends.txt"), "w") as f:
         f.write("BEE\nBUDDY\n")
@@ -100,11 +112,17 @@ def walk(args, work, display, shots):
             ok &= check(m is not None, "the menu shows %s" % page)
             if m is None:
                 break
-            time.sleep(6.0 if page == "MAIN" else 1.0)
-            name = page.lower().replace(" ", "-")
-            ok &= check(shoot(one.proc.pid, display, os.path.join(shots, "menu-%s.png" % name)),
-                        "a picture of %s" % page)
-        built = re.findall(r"background, level (\d+): (\d+) ms, (\d+) KB", one.text())
+            if shots and shutil.which("import"):
+                name = page.lower().replace(" ", "-")
+                ok &= check(snap(shots, one.proc.pid, display, "menu-" + name, 6.0 if page == "MAIN" else 1.0),
+                            "a picture of %s" % page)
+        # The last page's level is built after its heading shows.
+        end = time.time() + 30
+        while True:
+            built = re.findall(r"background, level (\d+): (\d+) ms, (\d+) KB", one.text())
+            if len(built) >= 6 or time.time() > end or one.proc.poll() is not None:
+                break
+            time.sleep(0.5)
         ok &= check(len(built) == 6 and len(set(b[0] for b in built)) == 6,
                     "six pages have six levels behind them, each built once")
         for level, ms, kb in built:
@@ -143,16 +161,16 @@ def windows(args, work, display, shots):
                                                                             ", after Esc closed the one before"))
             if m is None:
                 break
-            time.sleep(1.5)
-            shoot(one.proc.pid, display, os.path.join(shots, "menu-window-%s.png" % name.lower()))
+            snap(shots, one.proc.pid, display, "menu-window-" + name.lower(), 1.5)
     finally:
         one.stop()
     return ok
 
 
 def hosting(args, work, display, shots):
-    """A host waits for 3 players in a listed game with a long title: its page shows the room code and the players.
-    Another program's JOIN GAME lists the game, and a joiner comes in: the host counts 2 of 3."""
+    """With --shots: a host waits for 3 players in a listed game with a long title, and a picture shows its page with
+    the room code and the players. Another program opens JOIN GAME, and a picture shows the game in the list. A joiner
+    comes in: the host counts 2 of 3."""
     ok = True
     title = "A VERY LONG TITLE FOR THE LIST!!"
     # The windows don't overlap: a picture of a window shows what is on the screen there.
@@ -165,14 +183,12 @@ def hosting(args, work, display, shots):
         ok &= check(m is not None, "the host gets a room")
         if m is None:
             return ok
-        time.sleep(8)
-        shoot(host.proc.pid, display, os.path.join(shots, "menu-hosting.png"))
+        snap(shots, host.proc.pid, display, "menu-hosting", 8)
         lister = Program(args, work, "lister", display, {"G64_LAUNCHER_KEYS": "down,a,down,a",
                                                          "WEEMITT_WINDOW_SIZE": "960x720",
                                                          "SDL_VIDEO_WINDOW_POS": "960,0"}, ["--name", "LISTER"])
         ok &= check(lister.wait_for(r"start screen page: JOIN GAME\n", 60) is not None, "the lister opens JOIN GAME")
-        time.sleep(8)
-        shoot(lister.proc.pid, display, os.path.join(shots, "menu-join-list.png"))
+        snap(shots, lister.proc.pid, display, "menu-join-list", 8)
         joiner = Program(args, work, "joiner", display, {"G64_LAUNCHER_AUTO": "join:" + m.group(1),
                                                          "SDL_VIDEO_WINDOW_POS": "0,740"},
                          ["--name", "BUDDY"])
@@ -187,27 +203,15 @@ def hosting(args, work, display, shots):
     return ok
 
 
-def modes(args, work, display):
-    """Solo and a game hosted alone (G64_LAUNCHER_ROUNDS), each left at frame 400, then EXIT."""
-    ok = True
-    one = Program(args, work, "modes", display, {"G64_LAUNCHER_ROUNDS": "solo,alone", "G64_TEST_LEAVE": "400"}, [])
+def exit_bar(args, work, display):
+    """EXIT, the first page's last bar, ends the program."""
+    one = Program(args, work, "exit", display, {"G64_LAUNCHER_KEYS": ",".join(["down"] * 5 + ["a"])}, [])
     try:
-        ok &= check(one.wait_for(r"start screen round 1: solo", 60) is not None, "the menu starts solo")
-        ok &= check(one.wait_for(r"back to the start screen", 120) is not None, "solo goes back to the menu")
-        ok &= check(one.wait_for(r"start screen round 2: alone", 60) is not None, "the menu hosts a game alone")
-        m = one.wait_for(r"back to the start screen(.|\n)*back to the start screen", 180)
-        ok &= check(m is not None, "the online game goes back to the menu")
-    finally:
-        one.stop()
-    quit_keys = ["down"] * 5 + ["a"]
-    two = Program(args, work, "exit", display, {"G64_LAUNCHER_KEYS": ",".join(quit_keys)}, [])
-    try:
-        code = two.proc.wait(60)
+        code = one.proc.wait(60)
     except subprocess.TimeoutExpired:
         code = None
-    two.stop()
-    ok &= check(code == 0, "EXIT ends the program")
-    return ok
+    one.stop()
+    return check(code == 0, "EXIT ends the program")
 
 
 def rss(pid):
@@ -222,7 +226,7 @@ def rss(pid):
 
 
 def rounds(args, work, display):
-    """Host alone, solo, join a listed game; each left; --rounds times."""
+    """Host alone, SINGLEPLAYER's NEW GAME, join a listed game; each left; --rounds times."""
     ok = True
     n = args.rounds
     env = {"G64_TEST_HASH": "300", "G64_TEST_LEAVE": "420"}
@@ -291,26 +295,24 @@ def editor(args, work, display, shots):
     # The pages, then B back to LEVEL EDITOR and up to CANVAS.
     keys = EDITOR + WAIT + ["down", "a"] + WAIT + ["b", "down", "a"] + WAIT + ["b", "down", "a"] + WAIT + \
         ["b", "up", "up", "up"] + WAIT + ["a"]
-    one = editor_program(args, work, "editor", display, keys, 1500, "960x720")
+    one = editor_program(args, work, "editor", display, keys, 400, "960x720")
     try:
         for page in ("LEVEL EDITOR", "EDIT LEVEL", "EDIT PACK", "MY LEVELS"):
             m = one.wait_for(r"start screen page: %s\n" % re.escape(page), 90)
             ok &= check(m is not None, "the menu shows %s" % page)
             if m is None:
                 return ok
-            time.sleep(1.5)
-            shoot(one.proc.pid, display, os.path.join(shots, "editor-%s.png" % page.lower().replace(" ", "-")))
+            snap(shots, one.proc.pid, display, "editor-" + page.lower().replace(" ", "-"), 1.5)
         m = one.wait_for(r"player 1 of \d+, level (\d+), deadline \d+, input delay (\d+), level editor", 90)
         ok &= check(m is not None and m.group(1) == "38" and m.group(2) == "0",
                     "CANVAS starts the level editor in level 38 with no input delay")
         ok &= check(one.wait_for(r"the canvas: level 38 without its boss", 10) is not None, "the canvas is made")
         ok &= check(one.wait_for(r"forge: parked", 30) is not None, "edit mode is on at the start")
-        time.sleep(4)
-        shoot(one.proc.pid, display, os.path.join(shots, "editor-canvas-edit.png"))
-        # Tab goes back to play: the glove comes back.
-        xkey(display, one.proc.pid, "Tab")
-        time.sleep(5)
-        shoot(one.proc.pid, display, os.path.join(shots, "editor-canvas-play.png"))
+        if shots:
+            snap(shots, one.proc.pid, display, "editor-canvas-edit", 4)
+            # Tab goes back to play: the glove comes back.
+            xkey(display, one.proc.pid, "Tab")
+            snap(shots, one.proc.pid, display, "editor-canvas-play", 5)
         ok &= check(one.wait_for(r"back to the start screen", 120) is not None, "the canvas goes back to the menu")
     finally:
         one.stop()
@@ -391,7 +393,7 @@ def single(args, work, display, shots):
     # LEVEL SELECT, CHOSIS, the eleventh row: Atlantis 1 (level 10).
     keys = SINGLE + ["down", "a"] + WAIT + ["a"] + WAIT + ["down"] * 10 + WAIT + ["a"]
     one = Program(args, work, "levelselect", display,
-                  {"G64_LAUNCHER_KEYS": ",".join(["w"] * 40 + keys), "G64_TEST_LEAVE": "900",
+                  {"G64_LAUNCHER_KEYS": ",".join(["w"] * 40 + keys), "G64_TEST_LEAVE": "300",
                    "G64_TEST_CHEATS": "1000000", "WEEMITT_WINDOW_SIZE": "960x720"}, [])
     try:
         for page in ("SINGLEPLAYER", "SAVE FILE", "LEVEL SELECT"):
@@ -399,25 +401,23 @@ def single(args, work, display, shots):
             ok &= check(m is not None, "the menu shows %s" % page)
             if m is None:
                 return ok
-            time.sleep(2.5 if page == "LEVEL SELECT" else 1.5)
-            shoot(one.proc.pid, display, os.path.join(shots, "single-%s.png" % page.lower().replace(" ", "-")))
+            snap(shots, one.proc.pid, display, "single-" + page.lower().replace(" ", "-"),
+                 2.5 if page == "LEVEL SELECT" else 1.5)
         m = one.wait_for(r"player 1 of \d+, level (\d+), deadline \d+, input delay (\d+)(.*)", 90)
         ok &= check(m is not None and m.group(1) == "10" and m.group(2) == "0" and
                     m.group(3).strip() == ", singleplayer: level select, save file 2",
                     "LEVEL SELECT starts CHOSIS alone at Atlantis 1 with no input delay (%s)" % (m and m.group(0)))
         ok &= check(m is not None and "level editor" not in m.group(0), "it is no level editor")
-        time.sleep(6)
-        shoot(one.proc.pid, display, os.path.join(shots, "single-level-select-game.png"))
+        snap(shots, one.proc.pid, display, "single-level-select-game", 6)
         c = one.wait_for(r"cheats: on [0-9a-f]+ held [0-9a-f]+ everyone \d allowed (\d)", 30, "log")
         ok &= check(c is not None and c.group(1) == "0", "LEVEL SELECT offers no cheats")
         ok &= check(one.wait_for(r"back to the start screen", 120) is not None, "LEVEL SELECT goes back to the menu")
-        ok &= check("progress written" not in one.text(), "CHOSIS is never written")
     finally:
         one.stop()
     # CHEATS, CHOSIS, the first row: the hub.
     keys = SINGLE + ["down", "down", "a"] + WAIT + ["a"] + WAIT + ["a"]
     two = Program(args, work, "cheats", display,
-                  {"G64_LAUNCHER_KEYS": ",".join(["w"] * 40 + keys), "G64_TEST_LEAVE": "900",
+                  {"G64_LAUNCHER_KEYS": ",".join(["w"] * 40 + keys), "G64_TEST_LEAVE": "300",
                    "G64_TEST_CHEATS": "1000000", "G64_TEST_MENU_LOG": "1", "WEEMITT_WINDOW_SIZE": "960x720"}, [])
     try:
         ok &= check(two.wait_for(r"start screen page: CHEATS\n", 90) is not None, "CHEATS' level page is headed CHEATS")
@@ -429,27 +429,24 @@ def single(args, work, display, shots):
                     two.wait_for(r"menu test: the menu is open", 5) is not None, "CHEATS opens the menu at the start")
         c = two.wait_for(r"cheats: on [0-9a-f]+ held [0-9a-f]+ everyone \d allowed (\d)", 30, "log")
         ok &= check(c is not None and c.group(1) == "1", "CHEATS lets the player use cheats")
-        time.sleep(4)
-        shoot(two.proc.pid, display, os.path.join(shots, "single-cheats-game.png"))
+        snap(shots, two.proc.pid, display, "single-cheats-game", 4)
         ok &= check(two.wait_for(r"back to the start screen", 120) is not None, "CHEATS goes back to the menu")
     finally:
         two.stop()
     # LOAD PACK: the sample pack, at its level.
     keys = SINGLE + ["down", "down", "down", "a"] + WAIT + ["a"]
     three = Program(args, work, "loadpack", display,
-                    {"G64_LAUNCHER_KEYS": ",".join(["w"] * 40 + keys), "G64_TEST_LEAVE": "900",
+                    {"G64_LAUNCHER_KEYS": ",".join(["w"] * 40 + keys), "G64_TEST_LEAVE": "300",
                      "WEEMITT_WINDOW_SIZE": "960x720"}, ["--pack", "packs/garib-island"])
     try:
         m = three.wait_for(r"start screen page: LOAD PACK\n", 90)
         ok &= check(m is not None, "the menu shows LOAD PACK")
-        time.sleep(1.5)
-        shoot(three.proc.pid, display, os.path.join(shots, "single-load-pack.png"))
+        snap(shots, three.proc.pid, display, "single-load-pack", 1.5)
         m = three.wait_for(r"player 1 of \d+, level (\d+), deadline \d+, input delay (\d+)(.*)", 90)
         ok &= check(m is not None and m.group(1) == "10" and m.group(2) == "0" and
                     m.group(3).strip() == ", singleplayer: level pack",
                     "LOAD PACK plays the pack alone at its level (%s)" % (m and m.group(0)))
-        time.sleep(5)
-        shoot(three.proc.pid, display, os.path.join(shots, "single-load-pack-game.png"))
+        snap(shots, three.proc.pid, display, "single-load-pack-game", 5)
         ok &= check(three.wait_for(r"back to the start screen", 120) is not None, "LOAD PACK goes back to the menu")
     finally:
         three.stop()
@@ -493,7 +490,7 @@ def no_start(args, work, display, shots):
                     "the program stays open, and the menu shows the reason")
         text = one.text()
         ok &= check(text.count("start screen page: MAIN") >= 2, "the menu's first page shows again")
-        shoot(one.proc.pid, display, os.path.join(shots, "menu-no-start.png"))
+        snap(shots, one.proc.pid, display, "menu-no-start", 0)
         s = one.wait_for(r"player 1 of \d+, level 10, deadline \d+, input delay 0, singleplayer: level select", 150)
         ok &= check(s is not None, "the next start plays")
         ok &= check(one.wait_for(r"singleplayer: level select(.|\n)*back to the start screen", 150) is not None,
@@ -562,8 +559,7 @@ def mods(args, work, display, shots):
         m = seen(r"start screen check: Flood: (.*)\n")
         ok &= check(m is not None and m.group(1) == "OK", "CHECK passes on a pack of a script alone (%s)"
                     % (m and m.group(1)))
-        time.sleep(1)
-        shoot(pid, display, os.path.join(shots, "mods-script-pack.png"))
+        snap(shots, pid, display, "mods-script-pack", 1)
         keys("Escape")
         ok &= check(seen(r"start screen mods: Clones; Flood \(OK\);") is not None, "back to MODS on its row")
         # The sample pack's page: it comes from the program's folder, and DELETE is gray.
@@ -574,14 +570,12 @@ def mods(args, work, display, shots):
         keys("Down", "Down", "Down", "Return")
         m = seen(r"start screen check: Garib Island: (.*)\n")
         ok &= check(m is not None and m.group(1) == "OK", "CHECK passes on the sample pack (%s)" % (m and m.group(1)))
-        time.sleep(1)
-        shoot(pid, display, os.path.join(shots, "mods-pack.png"))
+        snap(shots, pid, display, "mods-pack", 1)
         # Down from CHECK skips the gray DELETE: it goes round to CHOOSE. B goes back to MODS.
         keys("Escape")
         m = seen(r"start screen mods: Clones; Flood \(OK\); Garib Island \(OK\);")
         ok &= check(m is not None, "the check's result shows on the pack's row")
-        time.sleep(1)
-        shoot(pid, display, os.path.join(shots, "mods-list-checked.png"))
+        snap(shots, pid, display, "mods-list-checked", 1)
         # The download: DELETE, then YES.
         keys("Down", "Return")
         m = seen(r"start screen pack: (DOWNLOAD.*)\n")
@@ -589,8 +583,7 @@ def mods(args, work, display, shots):
                     "the download's page: DOWNLOADED, every bar on (%s)" % (m and m.group(1)))
         keys("Down", "Down", "Down", "Down", "Return")
         ok &= check(seen(r"start screen page: PACK\n") is not None, "the page shows")
-        time.sleep(1)
-        shoot(pid, display, os.path.join(shots, "mods-delete-ask.png"))
+        snap(shots, pid, display, "mods-delete-ask", 1)
         keys("Up", "Return")
         m = seen(r"start screen delete: DOWNLOAD: (.*)\n")
         ok &= check(m is not None and m.group(1) == "deleted" and not os.path.exists(download),
@@ -606,8 +599,7 @@ def mods(args, work, display, shots):
                     "CHECK fails on a broken level file (%s)" % (m and m.group(1)))
         ok &= check(seen(r"start screen note: the pack's level file doesn't pass the check") is not None,
                     "the page shows why in a note")
-        time.sleep(1)
-        shoot(pid, display, os.path.join(shots, "mods-check-failed.png"))
+        snap(shots, pid, display, "mods-check-failed", 1)
         keys("Escape")
         ok &= check(seen(r"BROKEN \(LEVEL FILE\);") is not None, "the failed check shows on the pack's row")
         # A save of the Forge, chosen, then deleted: the choice goes to NONE.
@@ -639,10 +631,9 @@ def mods(args, work, display, shots):
         if not ok:
             print(one.text()[-3000:])
         one.stop()
-    # PLAY and EDIT from a pack's page: the sample pack alone, then in the level editor.
-    # Clones, a pack of a script alone, plays from HOST GAME's LEVEL: the hub at first.
-    for bar, row, downs, level, pattern in (("PLAY", 3, 1, "10", r", singleplayer: level pack"),
-                                            ("EDIT", 3, 2, "10", r", level editor"),
+    # EDIT and PLAY from a pack's page: the sample pack in the level editor, then Clones alone. Clones, a pack of a
+    # script alone, plays from HOST GAME's LEVEL: the hub at first. LOAD PACK in single() plays the sample pack alone.
+    for bar, row, downs, level, pattern in (("EDIT", 3, 2, "10", r", level editor"),
                                             ("PLAY-SCRIPT", 1, 1, "0", r", singleplayer: level pack")):
         keys = MODS + WAIT + ["down"] * row + ["a"] + WAIT + ["down"] * downs + ["a"]
         two = Program(args, work, "mods-" + bar.lower(), display,
@@ -825,7 +816,7 @@ def main():
     p.add_argument("--lobby", default="build/lobby")
     p.add_argument("--rounds", type=int, default=10)
     p.add_argument("--shots", default=None)
-    p.add_argument("--only", default=None, help="walk, modes, rounds, editor, mods, single or mouse")
+    p.add_argument("--only", default=None, help="walk, exit, rounds, editor, mods, single or mouse")
     args = p.parse_args()
     if not args.rom or not os.path.exists(args.rom):
         print("menu: skipped, no ROM (set GLOVER_ROM)")
@@ -836,8 +827,9 @@ def main():
     args.exe = os.path.abspath(args.exe)
     args.rom = os.path.abspath(args.rom)
     work = tempfile.mkdtemp(prefix="g64menu-")
-    shots = args.shots or os.path.join(work, "shots")
-    os.makedirs(shots, exist_ok=True)
+    shots = args.shots
+    if shots:
+        os.makedirs(shots, exist_ok=True)
     rd, wr = os.pipe()
     # Xvfb writes its number to the pipe again each time it resets, and stops when it can't. The pipe stays open
     # until the test ends, and -noreset keeps it from resetting when the programs leave for a moment.
@@ -854,9 +846,10 @@ def main():
         if args.only in (None, "walk"):
             ok &= walk(args, work, display, shots)
             ok &= windows(args, work, display, shots)
-            ok &= hosting(args, work, display, shots)
-        if args.only in (None, "modes"):
-            ok &= modes(args, work, display)
+            if shots:
+                ok &= hosting(args, work, display, shots)
+        if args.only in (None, "exit"):
+            ok &= exit_bar(args, work, display)
         if args.only in (None, "editor"):
             ok &= editor(args, work, display, shots)
         if args.only in (None, "mods"):

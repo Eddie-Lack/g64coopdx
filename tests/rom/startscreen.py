@@ -13,7 +13,10 @@ Four rounds. In the first two a host and a joiner meet on the start screen:
 2. The joiner types its name with the controller's steps and the room code with stray letters (G64_LAUNCHER_KEYS),
    and joins. The host leaves (WEEMITT_QUIT_FRAMES). The joiner must learn it at once, from the host's goodbye, not
    after the 10 seconds in which a silent host counts as gone.
-3. A pack alone, from HOST GAME and with --try-pack: the game starts in the pack's level. EXIT ends the program.
+3. A pack alone, from HOST GAME: the game starts in the pack's level. In the level editor (--try-pack), the pause
+   menu's Leave asks once more before it closes the program. Esc on the HOSTING page asks once more before it closes
+   the room. F11 switches full screen, and the settings keep it. The settings file written then has Menu music 1 (the
+   original) where it had 0 (the remix that was).
 4. One program at a time, and a host and a joiner once:
    - The glove on the start screen must be drawn with the depth buffer. Held still facing front (G64_LAUNCHER_TURN),
      its eyes must show inside its outline. Turned away, the star on its back must show. Without the depth buffer the
@@ -23,8 +26,8 @@ Four rounds. In the first two a host and a joiner meet on the start screen:
      prints its place).
    - A joiner chooses another glove model during the game, through the lobby: it reaches the host, and the games
      stay equal.
-   - Menu music, captured with SDL's disk audio driver: the original plays at about 120 beats a minute, also with the
-     remix's old value in settings.ini, Off is silent, and nothing clips.
+   - Menu music, captured with SDL's disk audio driver: the original plays at about 120 beats a minute, Off is
+     silent, and nothing clips.
 
     tests/rom/startscreen.py --rom ROM --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby
 
@@ -143,7 +146,7 @@ def round_one(args, work, display):
     # The joiner has no name: it's "Player 2". At frame 300 of the hub it takes the Atlantis door (G64_TEST_EXITS, the
     # same on both machines): the host's chat notes where it went.
     exits = {"G64_TEST_EXITS": "0:300:1:6"}
-    host, joiner = meet(args, work, display, dict({"G64_LAUNCHER_START": "2", "G64_TEST_KICK": "1200"}, **exits),
+    host, joiner = meet(args, work, display, dict({"G64_LAUNCHER_START": "2", "G64_TEST_KICK": "700"}, **exits),
                         dict({"G64_TEST_CHAT_FOCUS": "30", "G64_TEST_MENU_LOG": "1"}, **exits), "one",
                         join_name=None)
     if not host:
@@ -250,32 +253,20 @@ def round_two(args, work, display):
 
 
 def round_three(args, work, display):
-    """A pack alone: from HOST GAME (PACK, then SOLO under START), and with --try-pack. The game starts at once in the
-    pack's level. Then EXIT on the first page ends the program."""
+    """A pack alone from HOST GAME (PACK, then SOLO under START): the game starts at once in the pack's level. Then the
+    pause menu's Leave, Esc on HOSTING, and F11."""
     ok = True
     # PACK steps through the packs in the order of their folders: Clones, Flood, then Garib Island.
     keys = ["down", "a", "a", "down", "down", "right", "right", "right", "down", "down", "a"]
     one = Program(args, work, "three-screen", display, {"G64_LAUNCHER_KEYS": ",".join(keys)}, [])
-    two = Program(args, work, "three-try", display, {}, ["--try-pack", "packs/garib-island"])
     try:
         ok &= check(one.wait_for(r"player 1 of 2, level 10,", 90, "log") is not None,
                     "HOST GAME's PACK and SOLO start the pack's level alone")
-        ok &= check(two.wait_for(r"player 1 of \d+, level 10, .*level editor", 90, "log") is not None,
-                    "--try-pack starts the pack's level alone, in the level editor")
     finally:
         one.stop()
-        two.stop()
     ok &= pause_leave(args, work, display)
     ok &= hosting_leave(args, work, display)
     ok &= full_screen(args, work, display)
-    quit_keys = ["down"] * 5 + ["a"]
-    three = Program(args, work, "three-quit", display, {"G64_LAUNCHER_KEYS": ",".join(quit_keys)}, [])
-    try:
-        code = three.proc.wait(60)
-    except subprocess.TimeoutExpired:
-        code = None
-    three.stop()
-    ok &= check(code == 0, "EXIT on the first page ends the program")
     return ok
 
 
@@ -426,9 +417,9 @@ def model_change(args, work, display):
     return ok
 
 
-def capture_music(args, work, display, mode):
-    """The start screen's sound for about 35 seconds with Menu music at mode (1 the original, 2 off, 0 the remix that
-    was), through SDL's disk audio driver, as mono levels: the mean of each 512 samples' absolute value."""
+def start_music(args, work, display, mode):
+    """A program on the start screen with Menu music at mode (1 the original, 2 off). SDL's disk audio driver writes
+    its sound to a file. Returns the program and the file's path."""
     name = "four-music-%d" % mode
     folder = os.path.join(work, name, "g64coopdx", "Glover")
     os.makedirs(folder, exist_ok=True)
@@ -436,10 +427,11 @@ def capture_music(args, work, display, mode):
         f.write("[audio]\nmaster_volume=100\n[play]\nmenu_music=%d\n" % mode)
     raw = os.path.join(work, name + ".raw")
     one = Program(args, work, name, display, {"SDL_AUDIODRIVER": "disk", "SDL_DISKAUDIOFILE": raw}, [])
-    try:
-        time.sleep(35)
-    finally:
-        one.stop()
+    return one, raw
+
+
+def music_levels(raw):
+    """The sound in the file as mono levels (the mean of each 512 samples' absolute value), and its highest sample."""
     data = open(raw, "rb").read() if os.path.exists(raw) else b""
     samples = struct.unpack("<%dh" % (len(data) // 2), data[: len(data) // 2 * 2])
     levels = []
@@ -465,23 +457,31 @@ def beats_per_minute(levels, rate=22047):
 
 
 def menu_music(args, work, display):
-    """Menu music: the original plays at about 120 beats a minute, and so does an old settings.ini's remix (0), which
-    reads as the original. Off is silent, and nothing clips. The first 5 seconds (the start screen's start) are left
-    out."""
+    """Menu music: the original plays at about 120 beats a minute, Off is silent, and nothing clips. The two programs
+    play at the same time: the original for 35 seconds, Off for 15. The first 5 seconds (the start screen's start) are
+    left out."""
     ok = True
+    began = time.time()
+    original, original_raw = start_music(args, work, display, 1)
+    off, off_raw = start_music(args, work, display, 2)
+    try:
+        time.sleep(15)
+        off.stop()
+        time.sleep(max(0.0, 35 - (time.time() - began)))
+    finally:
+        off.stop()
+        original.stop()
     got = {}
-    for mode in (0, 1, 2):
-        levels, peak = capture_music(args, work, display, mode)
+    for mode, raw in ((1, original_raw), (2, off_raw)):
+        levels, peak = music_levels(raw)
         levels = levels[int(5 * 22047 / 512):]
         loud = sum(levels) / len(levels) if levels else 0
-        got[mode] = (loud, peak, beats_per_minute(levels) if loud > 10 else 0)
-    old, original, off = got[0], got[1], got[2]
+        got[mode] = (loud, peak, beats_per_minute(levels) if loud > 10 else 0, len(levels) * 512 / 22047)
+    original, off = got[1], got[2]
     ok &= check(original[0] > 100 and 110 < original[2] < 130,
                 "the original plays at about 120 beats a minute (level %.0f, %.0f beats)" % (original[0], original[2]))
-    ok &= check(old[0] > 100 and 110 < old[2] < 130 and abs(old[0] - original[0]) < original[0] * 0.1,
-                "an old setting of the remix plays the original (level %.0f, %.0f beats)" % (old[0], old[2]))
-    ok &= check(off[0] < 1, "Off is silent (level %.1f)" % off[0])
-    ok &= check(original[1] < 32767 and old[1] < 32767, "nothing clips (peaks %d and %d)" % (original[1], old[1]))
+    ok &= check(off[3] >= 5 and off[0] < 1, "Off is silent (level %.1f in %.0f s)" % (off[0], off[3]))
+    ok &= check(original[1] < 32767, "nothing clips (peak %d)" % original[1])
     return ok
 
 
@@ -541,17 +541,17 @@ def rooms():
 def hosting_leave(args, work, display):
     """Esc on the HOSTING page asks once more: NO keeps the room, YES closes it at the relay."""
     ok = True
-    # Each key waits 15 of the start screen's frames: "w" is a key that does nothing. NO comes soon after the
-    # question, YES much later.
+    # Each key waits 15 of the start screen's frames (a quarter of a second): "w" is a key that does nothing. NO
+    # comes a second after the question, and YES 8 seconds after NO. The test counts the rooms between them.
     wait = ["w"] * 20
-    keys = wait + ["b"] + wait + ["a"] + wait * 6 + ["b", "up", "a"] + wait
+    keys = wait + ["b"] + ["w"] * 4 + ["a"] + ["w"] * 32 + ["b", "up", "a"] + wait
     host = Program(args, work, "three-hosting", display, {"G64_LAUNCHER_AUTO": "host",
                                                           "G64_LAUNCHER_KEYS": ",".join(keys)}, [])
     try:
         ok &= check(host.wait_for(r"Room code: ", 60) is not None, "the host gets a room")
         ok &= check(host.wait_for(r"start screen note: Leave\?\n", 60) is not None,
                     "Esc on HOSTING asks: Leave?")
-        time.sleep(25)
+        time.sleep(4)
         kept = rooms()
         end = time.time() + 120
         while time.time() < end and rooms() != 0:
@@ -563,7 +563,12 @@ def hosting_leave(args, work, display):
 
 
 def full_screen(args, work, display):
-    """F11 switches full screen, also on the start screen, and the settings keep the choice."""
+    """F11 switches full screen, also on the start screen, and the settings keep the choice. The settings file starts
+    with Menu music 0, the remix that was: it reads as the original, and F11 writes it back as 1."""
+    folder = os.path.join(work, "three-full", "g64coopdx", "Glover")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "settings.ini"), "w") as f:
+        f.write("[play]\nmenu_music=0\n")
     one = Program(args, work, "three-full", display, {}, ["--launcher"])
     env = dict(os.environ, DISPLAY=display)
     ok = True
@@ -576,6 +581,7 @@ def full_screen(args, work, display):
         path = os.path.join(one.home, "g64coopdx", "Glover", "settings.ini")
         text = open(path).read() if os.path.exists(path) else ""
         ok &= check("fullscreen=1" in text, "F11 is kept in the settings")
+        ok &= check("menu_music=1" in text, "an old Menu music setting of the remix (0) reads as the original (1)")
     finally:
         one.stop()
     return ok
