@@ -590,7 +590,7 @@ enum {
 };
 /* What a row does. */
 enum {
-    R_HOST_PAGE, R_JOIN_PAGE, R_ALONE, R_QUIT,
+    R_HOST_PAGE, R_JOIN_PAGE, R_QUIT,
     R_SINGLE_PAGE, R_MULTI_PAGE, R_EDITOR_PAGE, R_SETTINGS_PAGE, R_MODS_PAGE, R_PLAYER_PAGE, R_CAMERA_PAGE,
     R_ONLINE_PAGE, R_CONTROLS, R_PICTURE, R_SOUND, R_MOD, R_GRAY,
     R_PLAYERS, R_BALL_CONTROLS, R_ANY_BALL, R_ANY_WORLD, R_LEVEL, R_LISTED, R_TITLE, R_PACK, R_HOST, R_TRY,
@@ -1609,17 +1609,16 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
     int mouseOn = 0;
     float mouseX = 160.0f, mouseY = 120.0f;
     int printed = 0;
-    /* A test: G64_LAUNCHER_AUTO=host or join:CODE presses Host or Join at once, list joins the first open game and
-       start presses Start now. G64_LAUNCHER_PACK=yes or no answers the host's level pack. */
+    /* A test: G64_LAUNCHER_AUTO=host or join:CODE presses Host or Join at once, and list joins the first open game.
+       G64_LAUNCHER_PACK=yes or no answers the host's level pack. */
     const char *autoPress = getenv("G64_LAUNCHER_AUTO");
     const char *accept = getenv("G64_LAUNCHER_PACK");
     /* A test: G64_LAUNCHER_START=N presses START NOW once N players are in a hosted game. */
     int startAt = getenv("G64_LAUNCHER_START") ? atoi(getenv("G64_LAUNCHER_START")) : 0;
     /* A test: G64_LAUNCHER_ROUNDS lists what each visit of the start screen does, one after another and round again,
-       split by commas: alone (host, and start at once), solo, host2 (host, and start with 2 players), list (join the
-       first open game), canvas (the level editor's CANVAS), levels (LEVEL SELECT with CHOSIS at Atlantis 1), cheats
-       (CHEATS with CHOSIS in the hub), pack (LOAD PACK with the first pack), editlevel (EDIT LEVEL's Atlantis 1) or
-       editpack (EDIT PACK with the first pack) (tests/rom/menu.py). */
+       split by commas: alone (host, and start at once), solo (Singleplayer's NEW GAME), host2 (host, and start with
+       2 players), list (join the first open game), canvas (the level editor's CANVAS), levels (LEVEL SELECT with
+       CHOSIS at Atlantis 1) or editlevel (EDIT LEVEL's Atlantis 1) (tests/rom/menu.py). */
     static int round;
     int soloNow = 0;
     if (getenv("G64_LAUNCHER_ROUNDS")) {
@@ -1655,14 +1654,12 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
             soloNow = 30;
         } else if (!strcmp(what, "canvas")) {
             autoPress = "canvas";
-        } else if (!strcmp(what, "levels") || !strcmp(what, "cheats") || !strcmp(what, "pack") ||
-                   !strcmp(what, "editlevel") || !strcmp(what, "editpack")) {
+        } else if (!strcmp(what, "levels") || !strcmp(what, "editlevel")) {
             autoPress = what;
         }
     }
     /* A test: G64_LAUNCHER_KEYS lists keys that the start screen gets one after another, four a second: up,
-       down, left, right, a, b, back (backspace), a word to type (t:WORD), or the controller's A, left, right and Z
-       (pa, pl, pr, pz). */
+       down, left, right, a, b, back (backspace), a word to type (t:WORD), or the controller's A and right (pa, pr). */
     const char *keys = getenv("G64_LAUNCHER_KEYS");
     int keyFrame = 0;
     Uint32 padAt = 0;
@@ -1818,12 +1815,8 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
                 erase = 1;
             else if (n == 2 && !strncmp(keys, "pa", 2))
                 pressA = padA = 1;
-            else if (n == 2 && !strncmp(keys, "pl", 2))
-                change = padChange = -1;
             else if (n == 2 && !strncmp(keys, "pr", 2))
                 change = padChange = 1;
-            else if (n == 2 && !strncmp(keys, "pz", 2))
-                padErase = 1;
             else if (n > 2 && !strncmp(keys, "t:", 2))
                 snprintf(typed, sizeof typed, "%.*s", (int)(n - 2), keys + 2);
             keys = end ? end + 1 : keys + n;
@@ -1926,8 +1919,10 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
                 L.selected = r;
         }
 
-        /* The tests' presses. */
+        /* The tests' presses. solo is Singleplayer's NEW GAME. */
         if (soloNow > 0 && --soloNow == 0) {
+            soloContinueSlot = -1;
+            soloNewGame = 1;
             netplay_rooms_close();
             G64TitleOn(0);
             SDL_StopTextInput();
@@ -1949,18 +1944,8 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
                 L.file = 1;
                 start_single(&L, rom, romSize, NETPLAY_SINGLE_LEVELS, 10, NULL);
                 autoPress = NULL;
-            } else if (!strcmp(autoPress, "cheats")) {
-                L.file = 1;
-                start_single(&L, rom, romSize, NETPLAY_SINGLE_CHEATS, 0, NULL);
-                autoPress = NULL;
-            } else if (!strcmp(autoPress, "pack") && packCount > 0) {
-                start_single(&L, rom, romSize, NETPLAY_SINGLE_PACK, 0, packList[0].dir);
-                autoPress = NULL;
             } else if (!strcmp(autoPress, "editlevel")) {
                 start_editor(&L, rom, romSize, 10, 0, NULL);
-                autoPress = NULL;
-            } else if (!strcmp(autoPress, "editpack") && packCount > 0) {
-                start_editor(&L, rom, romSize, -1, 0, packList[0].dir);
                 autoPress = NULL;
             } else if (!strcmp(autoPress, "list") && netplay_rooms_count() > 0) {
                 const net_room *r = netplay_room(0);
@@ -1969,9 +1954,6 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
                 start(&L, rom, romSize, c, PAGE_JOIN);
                 autoPress = NULL;
             }
-        } else if (autoPress && L.connecting && L.hosting && !strcmp(autoPress, "start")) {
-            netplay_start_now();
-            autoPress = NULL;
         }
         if (startAt > 0 && L.connecting && L.hosting && netplay_joined() >= startAt) {
             netplay_start_now();
@@ -2307,11 +2289,6 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
                 case R_LOAD_PACK:
                     start_single(&L, rom, romSize, NETPLAY_SINGLE_PACK, -1, packList[rows[L.selected].room].dir);
                     break;
-                case R_ALONE:
-                    netplay_rooms_close();
-                    G64TitleOn(0);
-                    SDL_StopTextInput();
-                    return 0;
                 case R_QUIT:
                     netplay_cancel();
                     G64TitleOn(0);
