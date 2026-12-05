@@ -1,4 +1,4 @@
-/* The Forge's edits on the network (docs/forge-stage1.md of the Forge's repository). Pure functions and plain
+/* The Forge's edits on the network (docs/forge/forge-stage1.md). Pure functions and plain
  * state: no game, no network, no clock. tests/net/forge_test.c tests them, and tests/fuzz/forge_fuzz.c feeds them
  * random bytes.
  *

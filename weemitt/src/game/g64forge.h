@@ -1,4 +1,4 @@
-/* g64coopdx: the Forge, an editor inside the running game (docs/forge.md of the Forge's repository).
+/* g64coopdx: the Forge, an editor inside the running game (docs/forge/forge.md).
  *
  * Edit mode: a player who edits is parked. Their glove, ball and cameras stand G64_FORGE_PARK_LIFT above the level,
  * and the game runs no part of the frame for them (g64players.c). They come back at a place the edit names.

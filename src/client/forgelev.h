@@ -1,4 +1,4 @@
-/* The Forge's saved level (docs/forge-stage2.md of the Forge's repository): the level file that a level's own file
+/* The Forge's saved level (docs/forge/forge-stage2.md): the level file that a level's own file
  * and the Forge's edits give. Pure functions: no game, no network, no clock. tests/net/forgelev_test.c tests them,
  * and tests/fuzz/forgelev_fuzz.c feeds them random bytes.
  *
