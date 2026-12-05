@@ -96,6 +96,11 @@ void G64ParseTrace(s32 offset, s32 token);
 /* g64coopdx: marks the level as one that can't be played (g64players.c). The parser's loop stops at its next
    token. */
 void G64Unplayable(const char *what);
+/* g64coopdx: the Forge's record of what the parser makes (g64forge.c). */
+void G64ForgeLevelStart(void);
+void G64ForgeParseAt(s32 at);
+void G64ForgeParsed(void);
+void G64ForgeEnemyMade(s32 index);
 /* g64coopdx: 1 when an object's instance is there, has a mesh, and each of its sprites has a texture. The parser
    used what the lookup gave without a test; a level file that names an object the level's banks don't hold made
    it use a null pointer. An object bank can hold objects whose sprite textures are in a texture bank of another
@@ -186,6 +191,11 @@ static s32 TokenAllowed(s16 token, Platform *platform) {
         case TOKEN_VENT_PATTERN:
             return madeVent && lastVent != NULL && lastVent->numCycles < 6;
         case TOKEN_LANDROT:
+            /* g64coopdx: after a platform's token, the turn is the platform's (ParseTokenPlatformTurn). */
+            if (spikeOrPlatformOrVent == 0x62) {
+                return platform != NULL && G64_USABLE(platform->actor.inst) && platform->path == NULL;
+            }
+            return madeLandscape && lastLandscape != NULL;
         case TOKEN_LANDSCALE:
             return madeLandscape && lastLandscape != NULL;
         case TOKEN_GARIB:
@@ -308,6 +318,148 @@ static s32 ValuesAllowed(s16 token, u8 *data, Platform *platform) {
     return TRUE;
 }
 
+/* g64coopdx: the tokens that make a platform or an enemy, which the parser's loop handled itself. The Forge reads
+   an added object's tokens through the same code (G64ParseObject). */
+static void ParseTokenMake(s16 token, u8 **data, Platform **platformRef) {
+    s16 tag[4];
+    u32 ival;
+    s16 nme;
+    f32 x;
+    f32 y;
+    f32 z;
+    f32 w;
+
+    if (token == TOKEN_PLATFORM) {
+        offsetY = 0.0f;
+        spikeOrPlatformOrVent = 0x62;
+        *platformRef = (Platform *)JallocAlloc(sizeof(Platform), 1, "Platform");
+        AddPlatform((*platformRef));
+        InitActorStructures(&(*platformRef)->actor, 0);
+        PORT_COPY(&ival, data, 4);
+        PORT_COPY(tempName, data, 8);
+        FindObject(&(*platformRef)->actor.inst, ival, tempName, 1);
+        if (!G64_USABLE((*platformRef)->actor.inst)) {
+            G64Unplayable("PLATFORM OBJECT");
+            return;
+        }
+        if (ival == UpdateCRC("exitpost.ndo")) {
+            (*platformRef)->actor.radius = 20.0f;
+            InitActorStructures(&(*platformRef)->actor, 4);
+            AnimateActor(&(*platformRef)->actor, 0, 1, 0, 0);
+            (*platformRef)->actor.scale.x = (*platformRef)->actor.scale.z = 1.5f;
+            (*platformRef)->actor.scale.y = 2.0f;
+        }
+        (*platformRef)->actor.faces =
+            (CollFace *)JallocAlloc((*platformRef)->actor.inst->obj->mesh->numFaces * sizeof(CollFace), 1, "Plat_Plane");
+        (*platformRef)->actor.flags = 0x10004;
+        (*platformRef)->actor.type = PLAT_ACTOR;
+        AddActor(&(*platformRef)->actor);
+        (*platformRef)->actor.rotQuat = zeroQuat;
+        (*platformRef)->actor.friction = 1.0f;
+    } else if (token == TOKEN_DUMMY) {
+        *platformRef = (Platform *)JallocAlloc(sizeof(Platform), 1, "Platform");
+        (*platformRef)->actor.rotQuat = zeroQuat;
+        AddPlatform((*platformRef));
+        (*platformRef)->actor.type = PLAT_ACTOR;
+        (*platformRef)->flags |= 0x80;
+        InitActorStructures(&(*platformRef)->actor, 0);
+        (*platformRef)->actor.friction = 1.0f;
+    } else if (token == TOKEN_ENEMY) {
+        PORT_COPY(&nme, data, 2);
+        PORT_COPY(tag, data, 2);
+        PORT_COPY(&x, data, 4);
+        PORT_COPY(&y, data, 4);
+        PORT_COPY(&z, data, 4);
+        PORT_COPY(&w, data, 4);
+        /* g64coopdx: the type picks one of the game's 59 enemy kinds, and the level holds 30 enemies. An enemy
+           whose object the level's banks don't hold has marked the level as one that can't be played. */
+        if (nme < 0 || nme > 58 || numberOfEnemies >= 30) {
+            G64Unplayable("ENEMY");
+            return;
+        }
+        LoadEnemy(nme, x, y, z, tag[0], w);
+        if (gameInfo.mode == 13) {
+            return;
+        }
+        G64ForgeEnemyMade(numberOfEnemies - 1);
+        enemies[numberOfEnemies - 1].brain.area.size.x = -1.0f;
+        if (enemyStats[nme].flags & 0x40) {
+            numGaribs++;
+        }
+    } else if (token == TOKEN_CONFINE_ENEMY) {
+        PORT_COPY(&enemies[numberOfEnemies - 1].brain.area, data, 0x18);
+    } else if (token == TOKEN_DISABLE_REDIRECTION) {
+        enemies[numberOfEnemies - 1].brain.flags |= 4;
+    } else if (token == TOKEN_END_ENEMY) {
+        NMEGetNewInstruction(&enemies[numberOfEnemies - 1], 0, 0);
+    } else if (token == TOKEN_NORMAL_INSTRUCTION) {
+        NMEAddNormalInstruction(data);
+    } else if (token == TOKEN_CONDITIONAL_INSTRUCTION) {
+        NMEAddConditionalInstruction(data);
+    } else if (token == TOKEN_ATTACK_INSTRUCTION) {
+        NMEAddAttackInstruction(data);
+    }
+}
+
+/* g64coopdx: a LANDROT that follows a platform's token turns the platform, before the token that gives it its
+   place builds its collision. The game gave every LANDROT to the last landscape piece. None of the game's own
+   levels has one after a platform. The Forge writes one for a platform that it turned. */
+static s32 ParseTokenPlatformTurn(s16 token, u8 **data, Platform *platform) {
+    Vec3 vec;
+
+    if (token != TOKEN_LANDROT || spikeOrPlatformOrVent != 0x62 || platform == NULL) {
+        return FALSE;
+    }
+    PORT_COPY(&vec, data, 12);
+    GetQuaternionFromXYZRot(&platform->actor.rotQuat, &vec);
+    return TRUE;
+}
+
+s32 ParseTokenCollectable(s16 token, u8 **data);
+s32 ParseTokenPlatformPath(s16 token, u8 **data, Platform *platform);
+
+/* g64coopdx: reads the tokens of one object that the Forge adds while the level runs (g64forge.c, G64ForgeTokens),
+   through the handlers that read the level file. data ends with the end token. Only the tokens that the Forge
+   writes are read. Returns the platform that was made, if any, in *made, and 1 when every token was read. */
+s32 G64ParseObject(u8 *data, Platform **made) {
+    Platform *platform = NULL;
+    s16 token;
+
+    *made = NULL;
+    while ((token = port_read_token(data)) != 0x7D00) {
+        data += 2;
+        if (gameInfo.mode == 13) {
+            return 0;
+        }
+        switch (token) {
+            case TOKEN_PLATFORM:
+            case TOKEN_POS:
+            case TOKEN_LANDROT:
+            case TOKEN_ENEMY:
+            case TOKEN_NORMAL_INSTRUCTION:
+            case TOKEN_END_ENEMY:
+            case TOKEN_GARIB:
+            case TOKEN_PICKUP:
+                break;
+            case TOKEN_GARIBGROUP:
+                madeGaribGroup = 1;
+                break;
+            default:
+                return 0;
+        }
+        if (!TokenAllowed(token, platform) || !ValuesAllowed(token, data, platform)) {
+            return 0;
+        }
+        if (ParseTokenPlatformTurn(token, &data, platform) || ParseTokenCollectable(token, &data)
+            || ParseTokenPlatformPath(token, &data, platform)) {
+            continue;
+        }
+        ParseTokenMake(token, &data, &platform);
+        *made = platform;
+    }
+    return gameInfo.mode != 13;
+}
+
 void ParseLandscapeFile(s32 num) {
     s16 tag[4]; // an 8-byte buffer: it is given the first stack slot, as in the original
     u8 *data;
@@ -331,6 +483,8 @@ void ParseLandscapeFile(s32 num) {
     f32 dist;
     f32 radius;
 
+    /* g64coopdx: the Forge's record of the level's objects starts again. */
+    G64ForgeLevelStart();
     /* g64coopdx: nothing of the level before is the parser's (TokenAllowed). */
     platform = NULL;
     madePuzzle = madeVent = madeLandscape = madeCameo = madeGaribGroup = madeBuzzer = 0;
@@ -381,6 +535,8 @@ void ParseLandscapeFile(s32 num) {
     while ((token = port_read_token(data)) != 0x7D00) {
         /* g64coopdx: a test's record of where each token starts (g64players.c). */
         G64ParseTrace((s32)(data - file), token);
+        /* g64coopdx: the Forge notes which token makes each object. */
+        G64ForgeParseAt((s32)(data - file) + 1);
         data += 2;
         if (gameInfo.mode == 13) {
             break;
@@ -422,6 +578,9 @@ void ParseLandscapeFile(s32 num) {
             case TOKEN_BUZZER:
                 madeBuzzer = 1;
                 break;
+        }
+        if (ParseTokenPlatformTurn(token, &data, platform)) {
+            continue;
         }
         if (ParseTokenGeneric(token, &data) || ParseTokenCameo(token, &data) || ParseTokenPuzzle(token, &data)
             || ParseTokenCollectable(token, &data) || ParseTokenPlatformInteraction(token, &data, platform)
@@ -489,77 +648,12 @@ void ParseLandscapeFile(s32 num) {
                 lastVent->timer = lastVent->framesOff[0];
             }
             lastVent->numCycles++;
-        } else if (token == TOKEN_PLATFORM) {
-            offsetY = 0.0f;
-            spikeOrPlatformOrVent = 0x62;
-            platform = (Platform *)JallocAlloc(sizeof(Platform), 1, "Platform");
-            AddPlatform(platform);
-            InitActorStructures(&platform->actor, 0);
-            PORT_COPY(&ival, &data, 4);
-            PORT_COPY(tempName, &data, 8);
-            FindObject(&platform->actor.inst, ival, tempName, 1);
-            if (!G64_USABLE(platform->actor.inst)) {
-                G64Unplayable("PLATFORM OBJECT");
-                continue;
-            }
-            if (ival == UpdateCRC("exitpost.ndo")) {
-                platform->actor.radius = 20.0f;
-                InitActorStructures(&platform->actor, 4);
-                AnimateActor(&platform->actor, 0, 1, 0, 0);
-                platform->actor.scale.x = platform->actor.scale.z = 1.5f;
-                platform->actor.scale.y = 2.0f;
-            }
-            platform->actor.faces =
-                (CollFace *)JallocAlloc(platform->actor.inst->obj->mesh->numFaces * sizeof(CollFace), 1, "Plat_Plane");
-            platform->actor.flags = 0x10004;
-            platform->actor.type = PLAT_ACTOR;
-            AddActor(&platform->actor);
-            platform->actor.rotQuat = zeroQuat;
-            platform->actor.friction = 1.0f;
-        } else if (token == TOKEN_DUMMY) {
-            platform = (Platform *)JallocAlloc(sizeof(Platform), 1, "Platform");
-            platform->actor.rotQuat = zeroQuat;
-            AddPlatform(platform);
-            platform->actor.type = PLAT_ACTOR;
-            platform->flags |= 0x80;
-            InitActorStructures(&platform->actor, 0);
-            platform->actor.friction = 1.0f;
-        } else if (token == TOKEN_ENEMY) {
-            PORT_COPY(&nme, &data, 2);
-            PORT_COPY(tag, &data, 2);
-            PORT_COPY(&x, &data, 4);
-            PORT_COPY(&y, &data, 4);
-            PORT_COPY(&z, &data, 4);
-            PORT_COPY(&w, &data, 4);
-            /* g64coopdx: the type picks one of the game's 59 enemy kinds, and the level holds 30 enemies. An enemy
-               whose object the level's banks don't hold has marked the level as one that can't be played. */
-            if (nme < 0 || nme > 58 || numberOfEnemies >= 30) {
-                G64Unplayable("ENEMY");
-                continue;
-            }
-            LoadEnemy(nme, x, y, z, tag[0], w);
-            if (gameInfo.mode == 13) {
-                continue;
-            }
-            enemies[numberOfEnemies - 1].brain.area.size.x = -1.0f;
-            if (enemyStats[nme].flags & 0x40) {
-                numGaribs++;
-            }
-        } else if (token == TOKEN_CONFINE_ENEMY) {
-            PORT_COPY(&enemies[numberOfEnemies - 1].brain.area, &data, 0x18);
-        } else if (token == TOKEN_DISABLE_REDIRECTION) {
-            enemies[numberOfEnemies - 1].brain.flags |= 4;
-        } else if (token == TOKEN_END_ENEMY) {
-            NMEGetNewInstruction(&enemies[numberOfEnemies - 1], 0, 0);
-        } else if (token == TOKEN_NORMAL_INSTRUCTION) {
-            NMEAddNormalInstruction(&data);
-        } else if (token == TOKEN_CONDITIONAL_INSTRUCTION) {
-            NMEAddConditionalInstruction(&data);
-        } else if (token == TOKEN_ATTACK_INSTRUCTION) {
-            NMEAddAttackInstruction(&data);
+        } else {
+            ParseTokenMake(token, &data, &platform);
         }
     }
     G64ParseTrace((s32)(data - file), token);
+    G64ForgeParseAt(0);
     JallocFree(&file);
     if (gameInfo.mode == 13) {
         return;
@@ -628,6 +722,8 @@ void ParseLandscapeFile(s32 num) {
     for (tip = tipList.head.next; tip != &tipList.head; tip = tip->next) {
         tip->altitude = Altitude(&tip->pos, PORT_OUT(Vec3, &tip->normal), &platform, 0);
     }
+    /* g64coopdx: the Forge notes how many blocks the level's file took. */
+    G64ForgeParsed();
 }
 
 void SetPlatformTerrain(Platform *platform, s8 terrainType) {

@@ -251,6 +251,21 @@ void soundout_menu_music(int mode) {
         f_sound(game, c, 2, NULL);
 }
 
+void soundout_stop_all(void) {
+    GloverSoundCmd stop;
+    memset(&stop, 0, sizeof stop);
+    stop.op = GLOVER_SOUND_STOP_ALL;
+    stop.a = 3;
+    run(&stop, NULL);
+    /* The game's master volumes went to the player with its songs (b_master). A game that ended during a fade, or
+       with its pause menu open, left them low. They go back to the sound player's own start (MusInitialize). */
+    memset(&stop, 0, sizeof stop);
+    stop.op = GLOVER_SOUND_MASTER;
+    stop.a = 3;
+    stop.b = 0x7FFF;
+    run(&stop, NULL);
+}
+
 void soundout_volumes(int master, int music, int effects) {
     GloverSoundCmd c;
     SDL_AtomicSet(&volume, master < 0 ? 0 : master > 100 ? 100 : master);

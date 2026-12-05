@@ -12,6 +12,7 @@
 #define B ML_BTN_B
 #define CL ML_BTN_CLEFT
 #define CR ML_BTN_CRIGHT
+#define CD ML_BTN_CDOWN
 
 static int failures;
 static MouseLook m;
@@ -185,7 +186,77 @@ static void camera(void) {
     check(frames(3, 0, 0, 0, &all) == 3 && all == 0, "and it isn't kept for later");
 }
 
-/* Many made-up events: every frame's buttons stay among the four the mouse gives, never both C buttons. */
+/* The presses of C-down in the next n frames, as a bit mask of the frames that hold it. */
+static unsigned long cdown(int n, int plain) {
+    unsigned long bits = 0;
+    int f;
+    for (f = 0; f < n; f++)
+        if (ml_step(&m, 0, plain) & CD)
+            bits |= 1ul << f;
+    return bits;
+}
+
+/* The wheel steps the camera's distance with C-down. The game's steps here are as in the ROM: 1 is the nearest,
+   then 0, then 2. */
+static void wheel(void) {
+    static const int order[3] = {1, 0, 2};
+    int f, bad;
+
+    ml_reset(&m);
+    ml_wheel(&m, 1, 0, order, 1);
+    check(cdown(6, 0) == 0x1, "a notch away from the player at step 0 gives one press of C-down (to 1, the nearest)");
+    ml_reset(&m);
+    ml_wheel(&m, -1, 1, order, 1);
+    check(cdown(6, 0) == 0x5, "a notch toward the player at step 1 gives two presses (1 to 2 to 0), a frame apart");
+    ml_reset(&m);
+    ml_wheel(&m, 1, 1, order, 1);
+    check(cdown(6, 0) == 0, "a notch away from the player at the nearest step gives nothing: no going round");
+    ml_reset(&m);
+    ml_wheel(&m, -1, 2, order, 1);
+    check(cdown(6, 0) == 0, "a notch toward the player at the farthest step gives nothing");
+    ml_reset(&m);
+    ml_wheel(&m, -5, 1, order, 1);
+    check(cdown(8, 0) == 0x1, "five notches toward the player from the nearest step stop at the farthest: one press");
+    ml_reset(&m);
+    ml_wheel(&m, -1, 1, order, 0);
+    check(cdown(6, 0) == 0, "a notch while the game takes no zoom is dropped");
+
+    /* Notches before the game shows the presses count from the step the presses lead to. */
+    ml_reset(&m);
+    ml_wheel(&m, -1, 1, order, 1);
+    ml_wheel(&m, -1, 1, order, 1);
+    check(cdown(10, 0) == 0x55, "two notches toward the player from 1: two presses to 0, then two to 2");
+    ml_wheel(&m, -1, 1, order, 1);
+    check(cdown(ML_ZOOM_SETTLE, 0) == 0,
+          "a third notch soon after, while the game still shows step 1, counts from 2 and gives nothing");
+    cdown(ML_ZOOM_SETTLE, 0);
+    ml_wheel(&m, -1, 1, order, 1);
+    check(cdown(6, 0) == 0x5, "once the presses have settled, the game's step counts again");
+
+    /* A menu or a tip drops the presses. */
+    ml_reset(&m);
+    ml_wheel(&m, -1, 1, order, 1);
+    check(cdown(4, 1) == 0, "in a menu or a tip, the wheel's presses are dropped");
+    check(cdown(4, 0) == 0, "and they aren't kept for later");
+
+    /* C-down is never held two frames in a row, and the queue stays short. */
+    ml_reset(&m);
+    bad = 0;
+    for (f = 0; f < 2000; f++) {
+        unsigned short b;
+        static unsigned short last;
+        ml_wheel(&m, (f % 3) - 1, f % 3, order, 1);
+        b = ml_step(&m, 0, 0);
+        if ((b & CD) && (last & CD))
+            bad++;
+        if (m.zoomLeft > ML_ZOOM_QUEUE)
+            bad++;
+        last = b;
+    }
+    check(bad == 0, "2000 frames of notches never hold C-down two frames in a row, and never owe more than 4 presses");
+}
+
+/* Many made-up events: every frame's buttons stay among those the mouse gives, never both C-left and C-right. */
 static void limits(void) {
     unsigned seed = 12345;
     unsigned short all = 0;
@@ -194,7 +265,7 @@ static void limits(void) {
     for (f = 0; f < 100000; f++) {
         unsigned short b;
         seed = seed * 1103515245u + 12345u;
-        switch ((seed >> 16) % 6) {
+        switch ((seed >> 16) % 7) {
             case 0:
                 ml_motion(&m, (int)((seed >> 8) % 2001) - 1000, (int)(seed % 7) - 3, (int)(seed % 50) - 5);
                 break;
@@ -204,6 +275,11 @@ static void limits(void) {
             case 2:
                 ml_button(&m, (int)((seed >> 4) % 5) - 2, 1);
                 break;
+            case 4: {
+                static const int order[3] = {1, 0, 2};
+                ml_wheel(&m, (int)((seed >> 5) % 7) - 3, (int)((seed >> 8) % 4) - 1, order, (seed >> 11) & 1);
+                break;
+            }
             case 3:
                 if ((seed >> 7) % 50 == 0)
                     ml_reset(&m);
@@ -213,11 +289,11 @@ static void limits(void) {
         }
         b = ml_step(&m, (seed >> 9) & 1, (seed >> 10) % 8 == 0);
         all |= b;
-        if ((b & ~(A | B | CL | CR)) || ((b & CL) && (b & CR)))
+        if ((b & ~(A | B | CL | CR | CD)) || ((b & CL) && (b & CR)))
             bad++;
     }
-    check(bad == 0 && all == (A | B | CL | CR), "100000 frames of made-up events give only A, B, C-left and C-right, "
-                                                "never both C buttons");
+    check(bad == 0 && all == (A | B | CL | CR | CD), "100000 frames of made-up events give only A, B, C-left, "
+                                                     "C-right and C-down, never both C-left and C-right");
     check(ml_clamp_sensitivity(0) == ML_SENS_MIN && ml_clamp_sensitivity(1000) == ML_SENS_MAX
               && ml_clamp_sensitivity(17) == 17, "the sensitivity is kept from 1 to 40");
 }
@@ -241,6 +317,7 @@ static void keys(void) {
 int main(void) {
     clicks();
     camera();
+    wheel();
     limits();
     keys();
     printf("%s: %d failures\n", failures ? "FAILED" : "ok", failures);

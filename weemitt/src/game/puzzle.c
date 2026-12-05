@@ -46,6 +46,7 @@ extern s32 ballStatic;
 extern Fog originalFog;
 extern s16 farPlaneDist;
 extern Vec3 zero;
+s32 G64ForgeEnemyDeleted(s32 index);
 Platform *TagToFirstPlatform(s32 tag);
 void AddAmbientSfxAtPoint(s32 num, s32 volume, Vec3 *pos, s16 radius, u16 freq, s16 randFreq, u16 onTime, s16 platTag,
                           u16 tag, f32 range);
@@ -719,7 +720,8 @@ void PuzzleExecuteAction(PuzzleAction *action) {
             return;
         case ACTION_ADD_NME:
             for (j = 0; j < numberOfEnemies; j++) {
-                if (enemies[j].brain.tag == action->tag && !enemies[j].actor.active) {
+                /* g64coopdx: an enemy that the Forge deleted stays out. */
+                if (enemies[j].brain.tag == action->tag && !enemies[j].actor.active && !G64ForgeEnemyDeleted(j)) {
                     enemies[j].actor.active = 1;
                     InitEnemy(&enemies[j], enemies[j].actor.type);
                     enemies[j].actor.pos = *(Vec3 *)action->data;

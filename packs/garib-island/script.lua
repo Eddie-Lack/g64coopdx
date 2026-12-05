@@ -1,5 +1,4 @@
 -- Garib Island: counts each player's garibs on the island, gives a life for all of them, and says who reaches the exit first.
-local TOTAL = 11
 local EXIT_X, EXIT_Z = 18, 600
 local start = {}  -- each player's garibs when they came into the level
 local shown = {}  -- the count each player last saw
@@ -14,6 +13,8 @@ function on_frame()
   for p = 0, 15 do
     if game.has_player(p) then
       local g = game.garibs(p)
+      -- The level's own count: a Forge edit may have added garibs or taken some away.
+      local TOTAL = game.level_garibs()
       if start[p] == nil then
         start[p] = g
         shown[p] = 0

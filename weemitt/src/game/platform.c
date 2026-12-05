@@ -29,6 +29,11 @@ PORT_C_BEGIN
 
 extern f32 gravity;
 extern Debris debris[120];
+/* g64coopdx: the Forge's refs (g64forge.c). */
+void G64ForgePlatformsReset(void);
+void G64ForgePlatformMade(Platform *platform);
+void G64ForgePlatformGone(Platform *platform);
+s32 G64ForgeEnemyDeleted(s32 index);
 void DestroyAndFreeActor(Actor *actor);
 extern f32 confineV;
 
@@ -223,13 +228,86 @@ void InitPlatformList(void) {
 
     platformList.count = 0;
     platformList.head.next = platformList.head.prev = &platformList.head;
+    /* g64coopdx: the Forge's refs start again. */
+    G64ForgePlatformsReset();
     for (i = 0; i < NUM_PATH_ARRIVALS; i++) {
         pathArrivals[i].platform = NULL;
     }
 }
 
+/* g64coopdx: takes a platform out of everything that points at it, as KillPlatform does before it frees one. The
+   Forge calls it for a platform it deletes, which stays in memory (g64forge.c). */
+void G64PlatformDetach(Platform *platform) {
+    Footprint *footprint;
+    Footprint *footprint2;
+    Actor *actPtr;
+    Debris *d;
+    s32 i;
+
+    for (i = 0; i < NUM_PATH_ARRIVALS; i++) {
+        if (pathArrivals[i].platform == platform) {
+            pathArrivals[i].platform = NULL;
+        }
+    }
+    if (platform->sample.handle) {
+        StopContinuousSample(&platform->sample);
+    }
+    if (platform->motion != NULL && platform->motion->sample.handle) {
+        StopContinuousSample(&platform->motion->sample);
+    }
+    for (footprint = footprintList.head.next; footprint != &footprintList.head; footprint = footprint2) {
+        footprint2 = footprint->next;
+        if (footprint->parent == platform) {
+            if (footprint == handControl.footprint) {
+                RotateVectorByQuaternion(&footprint->pos, &footprint->pos, &footprint->parent->actor.rotQuat);
+                ADD_TO_VECTOR(&footprint->pos, &footprint->parent->actor.pos);
+                footprint->normal = *footprint->normalPtr;
+                footprint->parent = NULL;
+                footprint->normalPtr = NULL;
+            } else {
+                RemoveFootprint(footprint);
+            }
+        }
+    }
+    for (actPtr = actorList.head.next; actPtr != &actorList.head; actPtr = actPtr->next) {
+        if (actPtr->obj != NULL) {
+            if (actPtr->obj->platform == platform) {
+                actPtr->obj->platform = NULL;
+            }
+            if (actPtr->obj->prevPlatform == platform) {
+                actPtr->obj->prevPlatform = NULL;
+            }
+            if (actPtr->obj->contactPlatform == platform) {
+                actPtr->obj->contactPlatform = NULL;
+            }
+            if (actPtr->obj->prevContactPlatform == platform) {
+                actPtr->obj->prevContactPlatform = NULL;
+            }
+        }
+    }
+    for (i = 0; i < 120; i++) {
+        d = &debris[i];
+        if (debris[i].active && debris[i].obj != NULL) {
+            if (d->obj->platform == platform) {
+                d->obj->platform = NULL;
+            }
+            if (d->obj->prevPlatform == platform) {
+                d->obj->prevPlatform = NULL;
+            }
+            if (d->obj->contactPlatform == platform) {
+                d->obj->contactPlatform = NULL;
+            }
+            if (d->obj->prevContactPlatform == platform) {
+                d->obj->prevContactPlatform = NULL;
+            }
+        }
+    }
+}
+
 void AddPlatform(Platform *platform) {
     if (platform->next == NULL) {
+        /* g64coopdx: the Forge gives the platform its ref. */
+        G64ForgePlatformMade(platform);
         platformList.count++;
         platform->next = &platformList.head;
         platform->prev = platformList.head.prev;
@@ -240,6 +318,8 @@ void AddPlatform(Platform *platform) {
 
 void SubPlatform(Platform *platform) {
     if (platform->next != NULL) {
+        /* g64coopdx: its ref names nothing from now on. */
+        G64ForgePlatformGone(platform);
         platform->prev->next = platform->next;
         platform->next->prev = platform->prev;
         platform->next = NULL;
@@ -1603,6 +1683,10 @@ void RestartPlayer(void) {
                 gameInfo.level != CARNIVALBOSS && !G64RestartIsDeath()) {
                 /* g64coopdx: one player's respawn after a death restarts no enemies; the level's opening does. */
                 for (j = 0; j < numberOfEnemies; j++) {
+                    /* g64coopdx: an enemy that the Forge deleted stays out. */
+                    if (G64ForgeEnemyDeleted(j)) {
+                        continue;
+                    }
                     RestartEnemy(&enemies[j], enemies[j].brain.startPos.x, enemies[j].brain.startPos.y,
                                  enemies[j].brain.startPos.z, enemies[j].brain.tag, enemies[j].brain.startRot,
                                  enemies[j].actor.type);

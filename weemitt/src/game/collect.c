@@ -22,6 +22,13 @@ PORT_C_BEGIN
 #include "ballworld.h"
 #include "g64players.h"
 
+/* g64coopdx: the Forge's refs (g64forge.c). */
+void G64ForgePickupsReset(void);
+void G64ForgePickupMade(Collectable *pickup);
+void G64ForgePickupGone(Collectable *pickup);
+void G64ForgeGaribsReset(void);
+void G64ForgeGaribMade(Garib *garib);
+s32 G64ForgeGaribDeleted(Garib *garib);
 void DestroyAndFreeActor(Actor *actor);
 
 extern s32 numGaribs;
@@ -64,6 +71,8 @@ extern PTR32(void) snowBallBit;
 
 void AddCollectable(Collectable *collectable) {
     if (collectable->next == NULL) {
+        /* g64coopdx: the Forge gives the pick-up its ref. */
+        G64ForgePickupMade(collectable);
         collectableList.count++;
         collectable->prev = &collectableList.head;
         collectable->next = collectableList.head.next;
@@ -74,6 +83,8 @@ void AddCollectable(Collectable *collectable) {
 
 void SubCollectable(Collectable *collectable) {
     if (collectable->next != NULL) {
+        /* g64coopdx: its ref names nothing from now on. */
+        G64ForgePickupGone(collectable);
         collectableList.count--;
         collectable->next->prev = collectable->prev;
         collectable->prev->next = collectable->next;
@@ -85,11 +96,15 @@ void SubCollectable(Collectable *collectable) {
 void InitCollectableList(void) {
     collectableList.count = 0;
     collectableList.head.next = collectableList.head.prev = &collectableList.head;
+    /* g64coopdx: the Forge's refs start again. */
+    G64ForgePickupsReset();
 }
 
 void InitGaribGroupList(void) {
     garibGroupList.count = 0;
     garibGroupList.head.prev = garibGroupList.head.next = &garibGroupList.head;
+    /* g64coopdx: the Forge's refs start again. */
+    G64ForgeGaribsReset();
 }
 
 void AddGaribGroup(GaribGroup *garibGroup) {
@@ -117,6 +132,8 @@ void AddGarib(GaribGroup *garibGroup, Garib *garib) {
     GaribList *garibList = &garibGroup->garibs;
 
     if (garib->prev == NULL) {
+        /* g64coopdx: the Forge gives the garib its ref. */
+        G64ForgeGaribMade(garib);
         garibList->count++;
         garib->next = &garibList->head;
         garib->prev = garibList->head.prev;
@@ -137,7 +154,8 @@ void DropGaribs(s16 groupTag, f32 Yval) {
             }
             garibGroup->suspended = 0;
             for (garib = garibGroup->garibs.head.prev; garib != &garibGroup->garibs.head; garib = garib->prev) {
-                if (!garib->active) {
+                /* g64coopdx: a garib that the Forge deleted stays out. */
+                if (!garib->active && !G64ForgeGaribDeleted(garib)) {
                     garib->scaleTarget = garib->scale = 1.0f;
                     garib->velY = 0;
                     InitSpriteAnimation(&garib->sprite, &garibAnimation[garib->type], 0);

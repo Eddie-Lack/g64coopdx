@@ -28,3 +28,14 @@ void gfx_clear_color(const float rgba[4]) {
 
 void gfx_clear_depth(void) {
 }
+
+void gfx_render_back(int on) {
+    (void)on;
+}
+
+void gfx_render_outline(int on) {
+    (void)on;
+}
+
+void gfx_render_outline_end(void) {
+}

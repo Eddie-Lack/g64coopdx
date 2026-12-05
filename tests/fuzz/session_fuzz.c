@@ -3,7 +3,8 @@
  * senders, and whether the rest is a raw datagram or an opened message. The host has a level pack to send; one of
  * its players lacks it, and a second joiner is in the middle of a download. Both sessions live across
  * inputs and are polled now and then. As a result, messages meet every state. A third host, for two players, has
- * started: the messages that count only in a running game (a joiner's profile) meet it.
+ * started: the messages that count only in a running game (a joiner's profile) meet it. It is a level editor's host:
+ * its start message holds the edit and canvas flags and a seed. A joiner never takes a flag that no build knows.
  *
  * Build and run: make fuzz (clang with -fsanitize=fuzzer). */
 #include <stddef.h>
@@ -89,11 +90,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         g64_session_test_inner(load, 0, offer, sizeof offer, now, game, NULL);
         /* The running host: one joiner's hello is enough for two players, and the poll starts the game. */
         run = g64_session_host(sock, 2, 0x1234abcdu, 0, 3);
+        g64_session_set_flags(run, G64_FLAG_EDIT | G64_FLAG_CANVAS);
+        g64_session_set_seed(run, 0x5eed1234u);
         hello[21] = 11;
         g64_session_receive(run, &senders[3], hello, sizeof hello, now, game, NULL);
         g64_session_poll(run, now, game, NULL);
         if (g64_session_joined(host) != 2 || g64_session_me(join) != 1 || g64_session_pack_accept(load) != 0 ||
-            g64_session_poll(run, now, game, NULL) != G64_SESSION_STARTED)
+            g64_session_poll(run, now, game, NULL) != G64_SESSION_STARTED ||
+            g64_session_flags(run) != (G64_FLAG_EDIT | G64_FLAG_CANVAS) || g64_session_seed(run) != 0x5eed1234u)
             __builtin_trap();
     }
     if (size < 1)
@@ -128,6 +132,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             if (*c < 32 || *c > 126)
                 __builtin_trap();
     }
+    if ((g64_session_flags(join) & ~G64_FLAGS_KNOWN) != 0 || (g64_session_flags(load) & ~G64_FLAGS_KNOWN) != 0)
+        __builtin_trap();
     /* The running host's player 1 has valid colors and a printable name, whatever came. */
     {
         uint32_t glove, ball;

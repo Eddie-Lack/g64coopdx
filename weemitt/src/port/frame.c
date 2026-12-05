@@ -19,6 +19,7 @@ PORT_C_BEGIN
 #include "cheat.h"
 #include "porthooks.h"
 #include "g64players.h"
+#include "g64cheats.h"
 
 extern MESG32 tlistPointers[2][10];
 extern u8 draw_buffer;
@@ -284,7 +285,8 @@ void port_game_boot(void) {
 void port_game_start_level(s32 level) {
     introStage = 0;
     levelSelectCount = 0;
-    cheatActivated = 0;
+    /* g64coopdx: the online session's held cheats are on while the level loads (g64cheats.c). */
+    cheatActivated = (s32)G64CheatHeld();
     currentSaveSlot = 6;
     memclear(&saveSlot[6], sizeof(SaveSlot));
     saveSlot[currentSaveSlot].difficultyLevel = DIFFICULTY_MEDIUM;

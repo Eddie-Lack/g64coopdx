@@ -109,7 +109,7 @@ run 1 check a --rom missing.z64
 echo "the sample pack keeps its id"
 id=$($tool check garib 2>&1 | tr -d '\r' | grep '^id:')
 echo "$id"
-if [ "$id" != "id: f98693a92e74c8a301d8b0a269f0febb" ]; then
+if [ "$id" != "id: 109cbc63a4986e863d0b9bde180625c5" ]; then
     echo "FAIL: the sample pack's id changed"
     failed=$((failed + 1))
 fi

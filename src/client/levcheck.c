@@ -89,7 +89,10 @@ static int needs(int token, const walk *w) {
         return NEED_ENEMY;
     case T_VENT_PATTERN:
         return NEED_VENT;
-    case T_LANDROT: case T_LANDSCALE: case T_CAMEO_CAM:
+    case T_LANDROT:
+        /* After a platform's token the turn is the platform's: the Forge writes one for a platform it turned. */
+        return w->mode == T_PLATFORM ? NEED_PLATFORM : NEED_LAND;
+    case T_LANDSCALE: case T_CAMEO_CAM:
         return NEED_LAND;
     case T_GARIB:
         return NEED_GROUP;

@@ -1,5 +1,6 @@
 /* The messages that move players between instances (imsg.h). */
 #include "imsg.h"
+#include "cheats.h"
 #include "../session/session.h"
 
 static void put16(uint8_t *p, uint32_t v) {
@@ -14,6 +15,18 @@ static void put32(uint8_t *p, uint32_t v) {
 
 static uint32_t get16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static uint32_t get32(const uint8_t *p) { return get16(p) | get16(p + 2) << 16; }
+
+int g64_level_world(int level) {
+    if (level < 10 || level > 41)
+        return 0;
+    return level >= 35 ? 6 : (level - 10) / 5 + 1;
+}
+
+void g64_start_progress(int level, g64_progress *out) {
+    out->levels = out->all_garibs = 0;
+    out->hub_target = out->hub_level = (uint8_t)(level >= 1 && level <= G64_MAX_HUB ? level : 0);
+    out->worlds_done = 0;
+}
 
 size_t g64_write_move(uint8_t *d, const g64_move *m) {
     d[0] = G64_IMSG_MOVE;
@@ -41,6 +54,8 @@ size_t g64_write_move(uint8_t *d, const g64_move *m) {
         for (k = 0; k < G64_SCRIPT_KEYS; k++)
             put32(d + G64_MOVE_VALUES + 4 * k, m->values[k]);
     }
+    put32(d + G64_MOVE_CHEATS, m->cheats);
+    d[G64_MOVE_CHEATS + 4] = m->cheats_open;
     return G64_MOVE_SIZE;
 }
 
@@ -82,6 +97,10 @@ int g64_parse_move(const uint8_t *d, size_t len, g64_move *out) {
         for (k = 0; k < G64_SCRIPT_KEYS; k++)
             m.values[k] = get32(d + G64_MOVE_VALUES + 4 * k);
     }
+    m.cheats = get32(d + G64_MOVE_CHEATS);
+    m.cheats_open = d[G64_MOVE_CHEATS + 4];
+    if ((m.cheats & ~G64_CHEAT_HELD) != 0 || m.cheats_open > 1)
+        return -1;
     *out = m;
     return 0;
 }

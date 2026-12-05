@@ -441,7 +441,7 @@ $(BUILD)/src/game/%.o: src/game/%.c src/port/port_pre.h src/port/port_fixups.h s
 	@mkdir -p $(dir $@)
 	$(CXX) $(GAME_CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/src/port/platform.o: src/port/platform.c src/port/record.h src/port/frame.h src/gfx/gfx.h src/gfx/gfx_host.h src/port/menu.h src/port/settings.h src/port/mouselook.h src/port/inputevent.h src/port/log.h src/port/rom.h src/port/statehash.h src/port/hostworld.h src/port/hostscene.h $(AUDIO_MODE)
+$(BUILD)/src/port/platform.o: src/port/platform.c src/port/record.h src/port/frame.h src/gfx/gfx.h src/gfx/gfx_host.h src/port/menu.h src/port/settings.h src/port/mouselook.h src/port/inputevent.h src/port/log.h src/port/rom.h src/port/statehash.h src/port/hostworld.h src/port/hostscene.h src/port/u8file.h $(AUDIO_MODE)
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CFLAGS) -c $< -o $@
 

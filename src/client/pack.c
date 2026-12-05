@@ -13,6 +13,7 @@
 
 #include "../../third_party/monocypher/monocypher.h"
 #include "levcheck.h"
+#include "../../weemitt/src/port/u8file.h"
 
 /* One "key=value" line of the manifest, without its end. Returns 0, or -1. seen has a bit for each key so far. */
 static int manifest_line(const char *line, size_t len, g64_pack *out, unsigned *seen) {
@@ -73,10 +74,12 @@ int g64_pack_parse_manifest(const uint8_t *d, size_t n, g64_pack *out) {
             return -1;
         at = end + 1;
     }
-    if (seen != 7)
+    /* format and name are needed. A pack without level= has no level file: its script plays in the game's own
+       levels. */
+    if ((seen & 3) != 3)
         return -1;
     memcpy(out->name, p.name, sizeof out->name);
-    out->level = p.level;
+    out->level = (seen & 4) ? p.level : -1;
     return 0;
 }
 
@@ -169,7 +172,8 @@ void g64_pack_make_id(const uint8_t *manifest, size_t manifestSize, const uint8_
     crypto_blake2b_init(&ctx, sizeof hash);
     crypto_blake2b_update(&ctx, (const uint8_t *)head, sizeof head);
     hash_file(&ctx, "pack.txt", manifest, manifestSize);
-    hash_file(&ctx, "level.lev", lev, levSize);
+    if (lev)
+        hash_file(&ctx, "level.lev", lev, levSize);
     if (script)
         hash_file(&ctx, "script.lua", script, scriptSize);
     if (models)
@@ -186,7 +190,7 @@ static uint8_t *read_file(const char *dir, const char *name, size_t max, size_t 
     FILE *f;
     if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path)
         return NULL;
-    f = fopen(path, "rb");
+    f = u8_fopen(path, "rb");
     if (!f)
         return NULL;
     d = malloc(max + 1);
@@ -239,7 +243,18 @@ int g64_pack_from_bytes(const uint8_t *manifest, size_t manifestSize, const uint
         snprintf(err, errSize, "the level pack's pack.txt isn't as it must be (format=1, name=, level=)");
         return -1;
     }
-    if (g64_pack_check_level(lev, levSize) != 0) {
+    if (out->level < 0) {
+        /* A pack of a script alone: no level file and no models, which only a level of the pack's own places. */
+        if (lev || levSize || models || !script) {
+            memset(out, 0, sizeof *out);
+            out->level = -1;
+            snprintf(err, errSize,
+                     lev || levSize ? "the level pack has a level.lev, but its pack.txt names no level"
+                     : models       ? "the level pack has a models.bin, but no level"
+                                    : "the level pack has neither a level nor a script");
+            return -1;
+        }
+    } else if (g64_pack_check_level(lev, levSize) != 0) {
         memset(out, 0, sizeof *out);
         out->level = -1;
         snprintf(err, errSize, "the level pack has no level.lev, or it isn't a level file");
@@ -262,7 +277,7 @@ int g64_pack_from_bytes(const uint8_t *manifest, size_t manifestSize, const uint
             return -1;
         }
     }
-    if (strict) {
+    if (strict && lev) {
         size_t at = 0;
         const char *why = g64_lev_check(lev, levSize, NULL, NULL, &at);
         if (why) {
@@ -274,8 +289,10 @@ int g64_pack_from_bytes(const uint8_t *manifest, size_t manifestSize, const uint
     }
     out->manifest = copy_bytes(manifest, manifestSize);
     out->manifestSize = manifestSize;
-    out->lev = copy_bytes(lev, levSize);
-    out->levSize = levSize;
+    if (lev) {
+        out->lev = copy_bytes(lev, levSize);
+        out->levSize = levSize;
+    }
     if (script) {
         out->script = copy_bytes(script, scriptSize);
         out->scriptSize = scriptSize;
@@ -285,7 +302,7 @@ int g64_pack_from_bytes(const uint8_t *manifest, size_t manifestSize, const uint
         out->modelsSize = modelsSize;
         out->modelsInfo = info;
     }
-    if (!out->manifest || !out->lev || (script && !out->script) || (models && !out->models)) {
+    if (!out->manifest || (lev && !out->lev) || (script && !out->script) || (models && !out->models)) {
         g64_pack_free(out);
         snprintf(err, errSize, "no memory for the level pack");
         return -1;
@@ -298,13 +315,14 @@ uint8_t *g64_pack_blob(const g64_pack *p, size_t *size) {
     size_t n = p->manifestSize + p->levSize + p->scriptSize + p->modelsSize;
     uint8_t *b;
     *size = 0;
-    if (!p->manifest || !p->lev || n == 0)
+    if (!p->manifest || n == 0)
         return NULL;
     b = (uint8_t *)malloc(n);
     if (!b)
         return NULL;
     memcpy(b, p->manifest, p->manifestSize);
-    memcpy(b + p->manifestSize, p->lev, p->levSize);
+    if (p->lev)
+        memcpy(b + p->manifestSize, p->lev, p->levSize);
     if (p->script)
         memcpy(b + p->manifestSize + p->levSize, p->script, p->scriptSize);
     if (p->models)
@@ -326,7 +344,7 @@ int g64_pack_from_blob(const uint8_t *blob, size_t n, size_t manifestSize, size_
         return -1;
     }
     /* A part of size 0 is a part the pack lacks: g64_pack_from_bytes takes NULL for it. */
-    return g64_pack_from_bytes(blob, manifestSize, blob + manifestSize, levSize,
+    return g64_pack_from_bytes(blob, manifestSize, levSize ? blob + manifestSize : NULL, levSize,
                                scriptSize ? blob + manifestSize + levSize : NULL, scriptSize,
                                modelsSize ? blob + manifestSize + levSize + scriptSize : NULL, modelsSize, banks,
                                strict, out, err, errSize);
@@ -356,13 +374,21 @@ int g64_pack_may_send(const g64_pack *p, const uint8_t *rom, size_t romSize, con
     const char *why;
     size_t at = 0;
     int num;
-    if (!p->lev) {
+    if (!p->manifest) {
         snprintf(err, errSize, "there's no pack");
         return -1;
     }
+    /* A pack of a script alone holds no level: its script was checked when it was read. */
+    if (!p->lev)
+        return 0;
     num = g64_pack_rom_level(p, rom, romSize);
     if (num >= 0) {
         snprintf(err, errSize, "the pack's level is level %d of the ROM", num);
+        return -1;
+    }
+    num = g64_pack_rom_derived(p, rom, romSize);
+    if (num >= 0) {
+        snprintf(err, errSize, "the pack's level holds most of level %d of the ROM", num);
         return -1;
     }
     why = g64_pack_check_strict(p, &at);
@@ -394,7 +420,7 @@ static int read_optional(const char *dir, const char *name, size_t max, uint8_t 
     *data = NULL;
     *size = 0;
     if (snprintf(path, sizeof path, "%s/%s", dir, name) < (int)sizeof path)
-        f = fopen(path, "rb");
+        f = u8_fopen(path, "rb");
     if (!f)
         return 0;
     fclose(f);
@@ -413,9 +439,9 @@ int g64_pack_load(const char *dir, const g64_pack_banks *banks, g64_pack *out, c
         snprintf(err, errSize, "the level pack has no pack.txt, or it is too long");
         return -1;
     }
-    lev = read_file(dir, "level.lev", G64_PACK_LEVEL_MAX, &levSize);
-    if (!lev) {
-        snprintf(err, errSize, "the level pack has no level.lev, or it isn't a level file");
+    if (read_optional(dir, "level.lev", G64_PACK_LEVEL_MAX, &lev, &levSize) != 0) {
+        /* level.lev is optional too: pack.txt says whether the pack must have one. */
+        snprintf(err, errSize, "the level pack's level.lev is empty or too long");
     } else if (read_optional(dir, "script.lua", G64_PACK_SCRIPT_MAX, &script, &scriptSize) != 0) {
         /* The script and the models are optional: a file that is there must be one. */
         snprintf(err, errSize, "the level pack's script.lua is empty, too long, or not Lua source text");
@@ -596,6 +622,97 @@ int g64_pack_rom_level(const g64_pack *p, const uint8_t *rom, size_t size) {
     return -1;
 }
 
+/* The tokens of a level file that place something: their hashes, sorted. A token counts when it has 12 bytes of
+   fields or more and isn't one that names only an object or an instruction, which two levels may share. */
+typedef struct {
+    const uint8_t *lev;
+    size_t n, last, count, room;
+    int lastToken, failed;
+    uint64_t *hash;
+} placed;
+
+static void placed_add(placed *w, size_t end) {
+    size_t size = end - w->last, i;
+    uint64_t h = 1469598103934665603ull;
+    int t = w->lastToken;
+    /* PLATFORM (98) and the three kinds of enemy instruction (154 to 156). */
+    if (size < 14 || t == 98 || (t >= 154 && t <= 156))
+        return;
+    if (w->count == w->room) {
+        size_t room = w->room ? w->room * 2 : 256;
+        uint64_t *more = realloc(w->hash, room * sizeof *more);
+        if (!more) {
+            w->failed = 1;
+            return;
+        }
+        w->hash = more;
+        w->room = room;
+    }
+    for (i = w->last; i < end; i++)
+        h = (h ^ w->lev[i]) * 1099511628211ull;
+    w->hash[w->count++] = h;
+}
+
+static void placed_token(void *user, size_t offset, int token) {
+    placed *w = user;
+    if (w->last)
+        placed_add(w, offset);
+    w->last = offset;
+    w->lastToken = token;
+}
+
+static int placed_order(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int placed_of(const uint8_t *lev, size_t n, placed *w) {
+    size_t at = 0;
+    memset(w, 0, sizeof *w);
+    w->lev = lev;
+    w->n = n;
+    if (g64_lev_check(lev, n, placed_token, w, &at) != NULL || w->failed) {
+        free(w->hash);
+        w->hash = NULL;
+        return -1;
+    }
+    qsort(w->hash, w->count, sizeof *w->hash, placed_order);
+    return 0;
+}
+
+int g64_pack_rom_derived(const g64_pack *p, const uint8_t *rom, size_t size) {
+    placed mine, theirs;
+    int num, found = -1;
+    if (!p || !p->lev || !rom)
+        return -1;
+    if (placed_of(p->lev, p->levSize, &mine) != 0)
+        return -1;
+    for (num = 0; num < G64_PACK_LEVELS && found < 0 && mine.count > 0; num++) {
+        size_t at = 0, n = 0, i = 0, j = 0, same = 0;
+        if (g64_pack_level_from_rom(rom, size, num, &at, &n) != NULL)
+            break;
+        if (placed_of(rom + at, n, &theirs) != 0)
+            continue;
+        /* Each of the ROM level's tokens answers for one of the pack's. */
+        while (i < mine.count && j < theirs.count) {
+            if (mine.hash[i] == theirs.hash[j])
+                same++, i++, j++;
+            else if (mine.hash[i] < theirs.hash[j])
+                i++;
+            else
+                j++;
+        }
+        /* The count is of the ROM level's tokens, whatever else the pack holds: objects added to a level don't
+           make it less the game's. A level with few tokens counts by its share. */
+        if (same >= G64_PACK_DERIVED_MIN ||
+            (same >= G64_PACK_DERIVED_FEW && same * G64_PACK_DERIVED_SHARE >= theirs.count))
+            found = num;
+        free(theirs.hash);
+    }
+    free(mine.hash);
+    return found;
+}
+
 void g64_pack_layout_of(const g64_pack *p, size_t romSize, g64_pack_layout *l) {
     memset(l, 0, sizeof *l);
     l->levAt = romSize;
@@ -623,13 +740,8 @@ void g64_pack_layout_fill(const g64_pack *p, const g64_pack_layout *l, uint8_t *
 
 /* Makes a folder. Returns 0 when it's there afterwards. */
 static int make_dir(const char *path) {
-#ifdef _WIN32
-    if (_mkdir(path) == 0)
+    if (u8_mkdir(path) == 0)
         return 0;
-#else
-    if (mkdir(path, 0700) == 0)
-        return 0;
-#endif
     return errno == EEXIST ? 0 : -1;
 }
 
@@ -642,18 +754,15 @@ static int write_file(const char *dir, const char *name, const uint8_t *d, size_
     if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path ||
         snprintf(tmp, sizeof tmp, "%s/%s.part", dir, name) >= (int)sizeof tmp)
         return -1;
-    f = fopen(tmp, "wb");
+    f = u8_fopen(tmp, "wb");
     if (!f)
         return -1;
     ok = fwrite(d, 1, n, f) == n;
     ok &= fclose(f) == 0;
-    if (ok) {
-        /* On Windows a rename doesn't replace a file. */
-        remove(path);
-        ok = rename(tmp, path) == 0;
-    }
+    if (ok)
+        ok = u8_replace(tmp, path) == 0;
     if (!ok)
-        remove(tmp);
+        u8_remove(tmp);
     return ok ? 0 : -1;
 }
 
@@ -677,20 +786,27 @@ static int keep_optional(const char *dir, const char *name, const uint8_t *d, si
     if (d)
         return write_file(dir, name, d, n);
     if (snprintf(path, sizeof path, "%s/%s", dir, name) < (int)sizeof path)
-        remove(path);
+        u8_remove(path);
     return 0;
 }
 
-int g64_pack_cache_save(const char *base, const g64_pack *p, char *err, size_t errSize) {
-    char packs[1024], dir[1024];
-    if (!p || !p->manifest || !p->lev || g64_pack_cache_dir(base, p->id, dir, sizeof dir) != 0 ||
-        snprintf(packs, sizeof packs, "%s/packs", base) >= (int)sizeof packs) {
+int g64_pack_save(const char *dir, const g64_pack *p, char *err, size_t errSize) {
+    if (!dir || !p || !p->manifest) {
         snprintf(err, errSize, "there's no folder to keep the level pack in");
         return -1;
     }
-    if (make_dir(packs) != 0 || make_dir(dir) != 0 ||
-        write_file(dir, "pack.txt", p->manifest, p->manifestSize) != 0 ||
-        write_file(dir, "level.lev", p->lev, p->levSize) != 0) {
+    {
+        /* The folder above it, when it isn't there yet. */
+        char above[1024];
+        const char *cut = strrchr(dir, '/');
+        if (cut && cut > dir && (size_t)(cut - dir) < sizeof above) {
+            memcpy(above, dir, (size_t)(cut - dir));
+            above[cut - dir] = 0;
+            make_dir(above);
+        }
+    }
+    if (make_dir(dir) != 0 || write_file(dir, "pack.txt", p->manifest, p->manifestSize) != 0 ||
+        keep_optional(dir, "level.lev", p->lev, p->levSize) != 0) {
         snprintf(err, errSize, "the level pack couldn't be written to %s", dir);
         return -1;
     }
@@ -702,6 +818,37 @@ int g64_pack_cache_save(const char *base, const g64_pack *p, char *err, size_t e
         return -1;
     }
     return 0;
+}
+
+int g64_pack_cache_save(const char *base, const g64_pack *p, char *err, size_t errSize) {
+    char packs[1024], dir[1024];
+    if (!p || !p->manifest || g64_pack_cache_dir(base, p->id, dir, sizeof dir) != 0 ||
+        snprintf(packs, sizeof packs, "%s/packs", base) >= (int)sizeof packs) {
+        snprintf(err, errSize, "there's no folder to keep the level pack in");
+        return -1;
+    }
+    if (make_dir(packs) != 0) {
+        snprintf(err, errSize, "the level pack couldn't be written to %s", dir);
+        return -1;
+    }
+    return g64_pack_save(dir, p, err, errSize);
+}
+
+int g64_pack_make(const char *name, int level, const uint8_t *lev, size_t levSize, const uint8_t *script,
+                  size_t scriptSize, const uint8_t *models, size_t modelsSize, const g64_pack_banks *banks,
+                  g64_pack *out, char *err, size_t errSize) {
+    char manifest[128];
+    int n;
+    memset(out, 0, sizeof *out);
+    out->level = -1;
+    if (!name || strlen(name) < 1 || strlen(name) > G64_PACK_NAME || level < 0 || level >= G64_PACK_LEVELS) {
+        snprintf(err, errSize, "the pack's name or level can't be used");
+        return -1;
+    }
+    n = snprintf(manifest, sizeof manifest, "format=1\nname=%s\nlevel=%d\n", name, level);
+    /* The reader checks the name's characters, the level file's structure and the other parts. */
+    return g64_pack_from_bytes((const uint8_t *)manifest, (size_t)n, lev, levSize, script, scriptSize, models,
+                               modelsSize, banks, 1, out, err, errSize);
 }
 
 int g64_pack_cache_load(const char *base, const uint8_t id[G64_PACK_ID], const g64_pack_banks *banks, g64_pack *out,
@@ -721,7 +868,7 @@ int g64_pack_cache_load(const char *base, const uint8_t id[G64_PACK_ID], const g
         snprintf(err, errSize, "the kept level pack isn't the one its folder names");
         return -1;
     }
-    {
+    if (out->lev) {
         size_t at = 0;
         const char *why = g64_pack_check_strict(out, &at);
         if (why) {

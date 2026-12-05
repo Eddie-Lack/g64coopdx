@@ -7,6 +7,7 @@ says what's done and what's left.
 
 - [Playing online](docs/playing-online.md): how to host and join a game.
 - [The design](docs/discovery/README.md): what will be built, and why.
+- [The Forge](docs/forge/forge.md): the level editor inside the game.
 - [Hosting](docs/hosting.md): where the project's online services and downloads run.
 - [The lobby server](server/README.md): the relay and the list of open games.
 

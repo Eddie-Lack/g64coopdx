@@ -18,6 +18,8 @@ extern Bitmap letters_bitmaps[];
 extern Bitmap help_letters_bitmaps[];
 
 u32 UpdateCRC(char *ptr);
+s32 G64TitleTextFlat(struct Text *t);
+extern s32 g64SpriteFlat;
 void LoadTextureBank(s32 num);
 
 extern PTR32(Gfx) glistp;
@@ -157,7 +159,10 @@ void ShowText(void) {
             font_set_pos(text->x - 1, text->y - 1);
             font_set_color(text->r, text->g, text->b, text->a);
             font_set_scale(text->scaleX, text->scaleY);
+            /* g64coopdx: the start screen's gray bars (g64title.c). */
+            g64SpriteFlat = G64TitleTextFlat(text);
             font_show_string(PORT_OUT(Gfx, &glistp), text->str, text->font);
+            g64SpriteFlat = 0;
             if (text->oneShot == 1) {
                 text->oneShot = 2;
             }

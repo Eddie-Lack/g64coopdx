@@ -58,6 +58,11 @@ typedef struct GfxOptions {
    takes effect with the next gfx_draw_frame. */
 void gfx_set_options(const GfxOptions *options);
 
+/* g64coopdx: the Forge's back sides. On (1), the triangles that the game culls as back faces, and that use the depth
+   buffer, are drawn too: see-through (BACK_FACE_ALPHA in gfx_render.c), after the rest of the scene, without writing
+   depth. A wall or a sign seen only from one side then shows from behind. It changes only the picture. 0 by default. */
+void gfx_set_back_faces(int on);
+
 /* Tells the renderer the window's size ahead of gfx_draw_frame, which also sets it. gfx_interp_record needs it to
    widen the view as the drawing will. */
 void gfx_set_drawable_size(int drawableW, int drawableH);
@@ -86,6 +91,11 @@ void gfx_set_target(unsigned int fbo);
 /* Draws one frame into the target framebuffer (gfx_set_target), which is drawableW x drawableH pixels. With count == 0 it shows
    the last frame again. Swap the window's buffers afterwards. */
 void gfx_draw_frame(const GfxTask *tasks, int count, int drawableW, int drawableH);
+/* The same frame in parts: each part's lists are read when gfx_draw_frame_part runs, so the game's memory may change
+   between two parts. A later part draws over the earlier ones: only the lists' own clears clear it. */
+void gfx_draw_frame_begin(int drawableW, int drawableH);
+void gfx_draw_frame_part(const GfxTask *tasks, int count);
+void gfx_draw_frame_end(void);
 
 /* Reads back the last frame at its own resolution (the frame buffer, without the window's bars), as RGBA rows from
    the top. Sets *w and *h. Returns a buffer the caller frees with free(), or NULL. For tests and screenshots. */

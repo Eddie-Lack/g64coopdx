@@ -75,6 +75,10 @@ void JallocInit(u32 start, u32 size) {
     PRINTF("Jalloc initialised\n");
 }
 
+/* g64coopdx: the calls of JallocAlloc that asked for a block. The Forge reads how many an added object made
+   (g64forge.c). */
+s32 g64JallocCalls;
+
 void *JallocAlloc(s32 size, s32 clear, char *name) {
     void *ptr;
 
@@ -85,6 +89,7 @@ void *JallocAlloc(s32 size, s32 clear, char *name) {
     if (size % 16) {
         size += 16 - size % 16;
     }
+    g64JallocCalls++;
     if (frameCount != 0 && dispFrameCount >= 2) {
         ptr = JallocAllocDynamic(size, clear, name);
     } else {

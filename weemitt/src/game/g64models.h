@@ -26,6 +26,16 @@ void G64SoloModels(unsigned glove, unsigned ball);
 /* Playing alone (g64solo.c): the game goes from its start straight to the file select, and the save's second file
    is a complete game, CHOSIS, from each start. Solo's save file is its own (platform.c, load_solo_save). */
 void G64SoloStart(void);
+/* After G64SoloStart: the game goes on at once with file slot (0 to 5) from the file select, as its first row and A
+   would (Singleplayer's CONTINUE). -1 leaves the file select to the player. */
+void G64SoloContinue(int slot);
+/* G64SoloContinueNow's answer for A on the file select's chosen row. */
+#define G64_SOLO_PRESS (-2)
+/* After G64SoloStart: the file select's NEW GAME is pressed for the player as soon as it takes input (Singleplayer's
+   NEW GAME). The player picks the file and types the name. */
+void G64SoloNewGame(void);
+/* The file that solo plays now (0 to 5), or -1 outside a game. */
+int G64SoloSlot(void);
 
 #ifdef __cplusplus
 }

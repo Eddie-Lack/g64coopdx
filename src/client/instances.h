@@ -23,6 +23,8 @@
  *   logack  0x04, instance (u8), join frame (u32), frames received (u32)              player to host
  *   ready   0x05, unused (u8): a player who's in the session and in no instance asks for one. The host puts
  *           them in the instance of the session's first level and answers with a move.   player to host
+ *   forge   0x06 and forgeack 0x07: the Forge's edits and the host's answers (forge.h)
+ *   cheat   0x08 and cheatack 0x09: a player's cheat request and the host's acknowledgment (cheats.h)
  * Every message is checked before use: lengths, counts, players, instance numbers, frames.
  *
  * Progress made in one instance reaches the others as a session event (imsg.h, G64_EVENT_PROGRESS) on a confirmed
@@ -38,6 +40,8 @@
 #include "../rollback/rollback.h"
 
 #include "imsg.h"
+#include "forge.h"
+#include "cheats.h"
 
 /* Sends one message: the host to player to; a player to the host (to is 0). */
 typedef void (*g64_isend_fn)(void *user, int to, const uint8_t *data, size_t len);
@@ -57,6 +61,15 @@ void g64_instances_any_ball(int on);
  * Every machine of a session must set the same before its first game is built. The host tells every instance which
  * world the session is in, as an event on a confirmed frame. */
 void g64_instances_one_world(int on);
+/* The level editor's canvas for every game that is built from now on (canvas.h): level 38 plays another level's
+ * song, chosen by seed, the session's (session.h). Its level file comes as a pack's (g64_instances_pack). Every
+ * machine of a session must set the same before its first game is built. */
+void g64_instances_canvas(int on, uint32_t seed);
+/* The session's progress at its start, for every session from now on: a save file's (Singleplayer's LEVEL SELECT
+ * and CHEATS), or NULL for the progress that g64_start_progress works out from the first level. The host and the
+ * player's own part both read it when they are made. It never crosses the network: such a session has one player.
+ * Every machine of a session must set the same. */
+void g64_instances_start_progress(const g64_progress *p);
 /* The session's level pack for every game that is built from now on: its level file takes the place of level's,
  * and is size bytes at offset rom of the ROM buffer, after the ROM's own bytes (engine_set_rom). A size of 0 means
  * no pack. Every machine of a session must set the same before its first game is built. */
@@ -79,6 +92,16 @@ void g64_instances_pack_retail(int first, const unsigned char *tex, int numTex, 
 g64_ihost *g64_ihost_new_with(Engine *e, const void *boot, int players, unsigned members,
                               const uint32_t colors[16][2], int level, uint32_t deadline, g64_isend_fn send,
                               void *user);
+/* The level editor's rule: players may use the Forge's edit mode (1), or not (0, the default). The host's
+ * session flag G64_FLAG_EDIT sets it. Without it the host refuses every Forge message, the enter too: a joiner can't
+ * turn edit mode on. */
+void g64_ihost_set_edit(g64_ihost *h, int on);
+int g64_ihost_edit(const g64_ihost *h);
+/* Whether the host takes cheat requests (1, the default), or refuses all of them, its own player's too (0:
+ * Singleplayer's LEVEL SELECT). */
+void g64_ihost_set_cheats(g64_ihost *h, int on);
+/* The session's progress as the host has it now: the start's, with every exit's progress joined in. */
+const g64_progress *g64_ihost_progress(const g64_ihost *h);
 /* Player p's colors from now on. Every running instance gets them as an event on a confirmed frame, and every new
  * instance starts with them. */
 void g64_ihost_set_colors(g64_ihost *h, int p, uint32_t glove, uint32_t ball);
@@ -92,6 +115,14 @@ void g64_ihost_tick(g64_ihost *h);
 int g64_ihost_receive(g64_ihost *h, int from, const uint8_t *data, size_t len);
 /* Player p left the session: they leave their instance. */
 void g64_ihost_drop(g64_ihost *h, int p);
+/* Cheats (cheats.h). g64_ihost_cheat carries out player from's request m, whose fields g64_parse_cheat has checked:
+ * it changes the session's cheat state, or puts events for the games it concerns in line. Returns 0, -1 when the
+ * player may not make it, or 1 when a game's line has no room for the player now: nothing has happened then, and the
+ * request is to come again. A request that comes as a message goes through it too. g64_ihost_cheats gives the held
+ * cheats and g64_ihost_cheats_open whether every player may use the cheats. */
+int g64_ihost_cheat(g64_ihost *h, int from, const g64_cheat_msg *m);
+unsigned g64_ihost_cheats(const g64_ihost *h);
+int g64_ihost_cheats_open(const g64_ihost *h);
 /* For checks: fn is called with each confirmed frame's final state of the reference copy of every instance, with
  * the instance's number. The state is valid only during the call. */
 typedef void (*g64_final_fn)(void *user, int instance, uint32_t frame, const void *state);
@@ -128,6 +159,18 @@ int g64_iclient_step(g64_iclient *c, rb_input local);
 int g64_iclient_set_input_delay(g64_iclient *c, int frames);
 /* For checks: fn is called with each final frame of the local game (confirmed and run on confirmed inputs). */
 void g64_iclient_on_final(g64_iclient *c, g64_final_fn fn, void *user);
+/* The Forge (forge.h): sends one forge message of the local player to the host, and gives the host's
+ * acknowledgments to fn. g64_iclient_forge_send returns 0, or -1 while the player has no game, or for a message that
+ * isn't one for the player's instance. */
+typedef void (*g64_forge_ack_fn)(void *user, const g64_forge_ack *ack);
+void g64_iclient_on_forge_ack(g64_iclient *c, g64_forge_ack_fn fn, void *user);
+int g64_iclient_forge_send(g64_iclient *c, const uint8_t *data, size_t len);
+/* Cheats (cheats.h): asks the host for one. op is a G64_CHEAT_ request op, target a player or -1 for everyone, and
+ * a and b the op's values. The request is sent until the host acknowledges it. Returns 0, or -1 for a request that
+ * isn't valid or when too many wait. */
+int g64_iclient_cheat(g64_iclient *c, int op, int target, int a, int b);
+/* 1 while a request waits for the host's acknowledgment. */
+int g64_iclient_cheat_busy(const g64_iclient *c);
 /* The local player's instance number. */
 int g64_iclient_instance(const g64_iclient *c);
 /* 1 while the player moves to another instance (the game is being built). */

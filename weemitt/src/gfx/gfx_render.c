@@ -62,7 +62,13 @@ typedef struct ProgramKey {
     u8 blend2;     /* the last blender cycle, the same way */
     u8 forceBlend; /* the last cycle blends; otherwise it passes its P input */
     u8 layer;      /* LAYER_ */
+    u8 back;       /* a back face of the Forge's back sides: see-through, premultiplied (BACK_FACE_ALPHA) */
+    u8 outline;    /* g64coopdx: a copy of a start screen bar's triangle in black, for its outline (gfx_render_outline) */
 } ProgramKey;
+
+/* g64coopdx: how much of a back face shows with the Forge's back sides on (gfx_set_back_faces): the rest is what
+   lies behind it. */
+#define BACK_FACE_ALPHA 0.4f
 
 /* The programs of a layer (gfx_draw_layer). The colour pass writes coverage to alpha. Over transparent black that
    gives premultiplied colour. The coverage is 1 where the RDP's blender does not read memory or replaces it, the
@@ -137,6 +143,20 @@ static struct {
     int openDraw;    /* the draw that takes the next vertices, or -1 */
     int dirty;       /* the RDP's state changed since the last draw state was built */
     int lastKind, lastTile, lastWide;
+
+    /* The Forge's back sides (gfx_render_back): the back faces' draws wait here, and go into the frame before the next
+       depth clear and at the frame's end. Their state indexes backStates. */
+    int back;        /* the triangles now are back faces */
+    /* g64coopdx: the start screen bars' outline (gfx_render_outline). While hold is 1, the draws wait with the back
+       faces' draws, and gfx_render_outline_end puts them in the frame after the black copies. */
+    int outline;     /* the triangles now are black copies */
+    int hold;
+    GfxVertex *backVerts;
+    int backVertCount, backVertCap;
+    DrawState *backStates;
+    int backStateCount, backStateCap;
+    Cmd *backCmds;
+    int backCmdCount, backCmdCap;
 
     /* The OpenGL state the played draws left. */
     struct {
@@ -503,6 +523,24 @@ static void make_fragment_shader(Str *s, const ProgramKey *k) {
             put(s, "    fragColor = vec4(0.0, 0.0, 0.0, a + b);\n");
         }
     }
+    if (k->back) {
+        /* A back face shows BACK_FACE_ALPHA of itself over what lies behind it. The colour leaves the shader
+           premultiplied by its weight, and OpenGL adds 1 - weight of the frame (build_state). A surface that blended
+           already keeps its own weight, times BACK_FACE_ALPHA; one that adds to the frame adds less. */
+        int memRead = k->mode != MODE_COPY && k->mode != MODE_FILL && k->forceBlend && (p == BL_MEM || m == BL_MEM);
+        int dst = !memRead ? DST_ZERO : p == BL_MEM ? DST_SRC_ALPHA : b == 0 ? DST_ONE_MINUS_SRC_ALPHA : b == 3 ? DST_ZERO : DST_ONE;
+        if (dst == DST_ZERO) {
+            put(s, "    fragColor = vec4(fragColor.rgb * %.3f, %.3f);\n", BACK_FACE_ALPHA, BACK_FACE_ALPHA);
+        } else if (dst == DST_ONE_MINUS_SRC_ALPHA) {
+            put(s, "    fragColor *= %.3f;\n", BACK_FACE_ALPHA);
+        } else {
+            put(s, "    fragColor.rgb *= %.3f;\n", BACK_FACE_ALPHA);
+        }
+    }
+    if (k->outline) {
+        /* The black copy keeps the surface's alpha, its alpha test and its blending. */
+        put(s, "    fragColor.rgb = vec3(0.0);\n");
+    }
     if (k->layer != LAYER_NONE) {
         int memRead = k->mode != MODE_COPY && k->mode != MODE_FILL && k->forceBlend && (p == BL_MEM || m == BL_MEM);
         int dst = DST_ZERO;
@@ -661,6 +699,8 @@ static int build_state(DrawState *ds, int kind, int tile, const GfxTexDesc *dire
         key.persp = kind == GFX_PRIM_TRIANGLE && TEX_PERSP(h);
     }
     key.layer = gfxLayer.on ? LAYER_COLOR : LAYER_NONE;
+    key.back = R.back && kind == GFX_PRIM_TRIANGLE && key.mode != MODE_COPY && key.mode != MODE_FILL;
+    key.outline = R.outline && kind == GFX_PRIM_TRIANGLE && key.mode != MODE_COPY && key.mode != MODE_FILL;
 
     /* Textures. A tile with nothing loaded samples white. */
     for (i = 0; i < 2; i++) {
@@ -733,6 +773,18 @@ static int build_state(DrawState *ds, int kind, int tile, const GfxTexDesc *dire
             }
         }
     }
+    /* A back face (key.back): drawn after the scene over what it hides, without writing depth. A surface that didn't
+       blend now blends by its premultiplied weight. */
+    if (key.back) {
+        ds->depthWrite = 0;
+        if (!ds->blend || ds->dstFactor == DST_ZERO) {
+            ds->blend = 1;
+            ds->dstFactor = DST_ONE_MINUS_SRC_ALPHA;
+        }
+    }
+    if (key.outline) {
+        ds->depthWrite = 0;
+    }
     memcpy(ds->scissor, rdp->scissor, sizeof(ds->scissor));
     ds->wide = (u8)wide;
     return 1;
@@ -758,12 +810,78 @@ static int push_cmd(int type) {
     return R.cmdCount++;
 }
 
+void gfx_render_back(int on) {
+    R.back = on != 0;
+}
+
+void gfx_render_outline(int on) {
+    R.outline = on != 0;
+    R.hold = 1;
+    R.dirty = 1;
+}
+
+/* A back face's draw state, at the end of the waiting back faces' draws. */
+static int prepare_back(int kind, int tile, int wide) {
+    DrawState ds;
+    Cmd *c;
+
+    if (!build_state(&ds, kind, tile, NULL, NULL, wide)) {
+        return 0;
+    }
+    if (R.backCmdCount > 0 && memcmp(&R.backStates[R.backStateCount - 1], &ds, sizeof(ds)) == 0) {
+        return 1;
+    }
+    if (!grow((void **)&R.backStates, &R.backStateCap, R.backStateCount + 1, sizeof(DrawState))
+        || !grow((void **)&R.backCmds, &R.backCmdCap, R.backCmdCount + 1, sizeof(Cmd))) {
+        return 0;
+    }
+    R.backStates[R.backStateCount++] = ds;
+    c = &R.backCmds[R.backCmdCount++];
+    memset(c, 0, sizeof(*c));
+    c->type = CMD_DRAW;
+    c->state = R.backStateCount - 1;
+    c->first = R.backVertCount;
+    return 1;
+}
+
+/* The waiting back faces' draws go into the frame, after what was drawn so far. */
+static void flush_back(void) {
+    int i;
+
+    for (i = 0; i < R.backCmdCount; i++) {
+        const Cmd *b = &R.backCmds[i];
+        int k;
+
+        if (b->count <= 0 || !grow((void **)&R.states, &R.stateCap, R.stateCount + 1, sizeof(DrawState))
+            || !grow((void **)&R.verts, &R.vertCap, R.vertCount + b->count, sizeof(GfxVertex))) {
+            continue;
+        }
+        R.states[R.stateCount++] = R.backStates[b->state];
+        k = push_cmd(CMD_DRAW);
+        if (k < 0) {
+            continue;
+        }
+        memcpy(R.verts + R.vertCount, R.backVerts + b->first, b->count * sizeof(GfxVertex));
+        R.vertCount += b->count;
+        R.cmds[k].count = b->count;
+    }
+    if (R.backCmdCount > 0) {
+        /* The next draw of the scene starts a draw of its own. */
+        R.openDraw = -1;
+        R.dirty = 1;
+    }
+    R.backCmdCount = R.backStateCount = R.backVertCount = 0;
+}
+
 int gfx_prepare(int kind, int tile, const GfxTexDesc *direct, const GfxSampler *directSamp, int wide) {
     DrawState ds;
 
     /* A layer leaves out what is not in it. */
     if (gfxLayer.on && !(gfxLayer.kind & gfxLayer.mask)) {
         return 0;
+    }
+    if ((R.back || R.hold) && !R.outline) {
+        return direct == NULL && prepare_back(kind, tile, wide);
     }
     if (!R.dirty && direct == NULL && kind == R.lastKind && tile == R.lastTile && wide == R.lastWide
         && R.stateCount > 0) {
@@ -794,6 +912,15 @@ int gfx_prepare(int kind, int tile, const GfxTexDesc *direct, const GfxSampler *
 }
 
 void gfx_add_vertices(const GfxVertex *v, int count) {
+    if ((R.back || R.hold) && !R.outline) {
+        if (R.backCmdCount > 0
+            && grow((void **)&R.backVerts, &R.backVertCap, R.backVertCount + count, sizeof(GfxVertex))) {
+            memcpy(R.backVerts + R.backVertCount, v, count * sizeof(GfxVertex));
+            R.backVertCount += count;
+            R.backCmds[R.backCmdCount - 1].count += count;
+        }
+        return;
+    }
     if (R.openDraw < 0 || !grow((void **)&R.verts, &R.vertCap, R.vertCount + count, sizeof(GfxVertex))) {
         return;
     }
@@ -827,7 +954,16 @@ void gfx_clear_color(const float rgba[4]) {
     R.openDraw = -1;
 }
 
+/* The held draws of a bar go into the frame, over its black copies. */
+void gfx_render_outline_end(void) {
+    R.outline = 0;
+    R.hold = 0;
+    R.dirty = 1;
+    flush_back();
+}
+
 void gfx_clear_depth(void) {
+    flush_back();
     push_cmd(CMD_CLEAR_DEPTH);
     R.openDraw = -1;
 }
@@ -849,6 +985,10 @@ void gfx_render_begin(int width, int height, float wide) {
     R.dirty = 1;
     R.lastKind = -1;
     R.lastWide = 0;
+    R.back = 0;
+    R.outline = 0;
+    R.hold = 0;
+    R.backCmdCount = R.backStateCount = R.backVertCount = 0;
     R.seed = (float)(((int)R.seed + 1) & 1023);
     memset(&gfxStats, 0, sizeof(gfxStats));
     gfx_clear_color(black);
@@ -1019,6 +1159,7 @@ static void reset_gl_state(void) {
 void gfx_render_end(void) {
     int i;
 
+    flush_back();
     reset_gl_state();
     glViewport(0, 0, R.width, R.height);
     glBindVertexArray(R.vao);
@@ -1281,5 +1422,8 @@ void gfx_render_shutdown(void) {
     free(R.verts);
     free(R.states);
     free(R.cmds);
+    free(R.backVerts);
+    free(R.backStates);
+    free(R.backCmds);
     memset(&R, 0, sizeof(R));
 }

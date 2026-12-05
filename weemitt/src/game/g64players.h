@@ -133,6 +133,9 @@ void G64NudgePlayer(s32 player, f32 dx, f32 dy, f32 dz);
 void G64PlayerAction(s32 player, s32 action);
 /* 1 when the player with this number is in this game. */
 s32 G64HasPlayer(s32 player);
+s32 G64PlayersReady(void);
+/* Sets a player's health, 1 to 3. */
+void G64SetPlayerHealth(s32 who, s32 health);
 /* Between two frames: a player joins (a copy of the player in the globals: beside it before the level's first frame
    of play, at the level's start after it) or leaves. When the player in the globals leaves, the player in slot 1
    takes the globals. The last player can't leave. */
@@ -336,6 +339,11 @@ extern s32 g64PackTextureHits, g64PackObjectHits, g64PackTextureMisses;
 void G64SetPackModels(u32 texRom, u32 texSize, u32 objRom, u32 objSize);
 void G64SetPackRetail(s32 first, const u32 *tex, s32 numTex, const u32 *obj, s32 numObj);
 void G64LoadPackBanks(s32 num);
+/* The level editor's canvas (g64forge.c): G64SetCanvas turns it on or off for the games built from now on, with the
+   session's seed. While it's on, level 38 plays a song of another level, chosen by the seed. G64LevelSong gives the
+   song a level starts with: the level's own (song) whenever the canvas is off. */
+void G64SetCanvas(s32 on, u32 seed);
+s32 G64LevelSong(s32 num, s32 song);
 void G64DropPackBanks(void);
 s32 G64PackBankLoading(void);
 void G64PackTableCounts(s32 *numTex, s32 *numObj);
@@ -379,6 +387,7 @@ s32 G64PlayerInWater(s32 player);
    camera touches (x, y, z, d) and the camera's position; 0 when it touches none. */
 s32 G64PlayerHoldsBall(s32 player);
 s32 G64PlayerHandMode(s32 player);
+s32 G64PlayerCameraZoom(s32 player, s32 *step, s32 order[3]);
 s32 G64MouseInPlay(void);
 s32 G64CameraContact(s32 player, f32 *plane, f32 *pos);
 
@@ -426,6 +435,7 @@ s32 G64OrbitersByProxy(void);
 /* For tests: a player's count of garibs and their time left on a power-up (-1 when not in this game), the number of
    garibs left in the level and the place of the k-th of them, and the place and type of the k-th pick-up. */
 s32 G64PlayerGaribs(s32 player);
+s32 G64LevelGaribs(void);
 s32 G64PlayerPowerup(s32 player, s32 type);
 s32 G64PlayerScore(s32 player);
 s32 G64GaribPlace(s32 k, f32 *x, f32 *y, f32 *z);

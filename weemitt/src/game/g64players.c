@@ -44,6 +44,8 @@ PORT_C_END
 
 PORT_C_BEGIN
 #include "g64players.h"
+#include "g64mods.h"
+#include "g64cheats.h"
 #include "tip.h"
 #include "soundtable.h"
 
@@ -56,6 +58,9 @@ extern s32 ballLeftBehind;
 extern f32 handInertia;
 extern Vec3 ballFrameVel;
 extern u8 disableZoom;
+/* The step of the camera's distance that C-down chose (camera.c), and the distance of each step. */
+extern s16 cameraZoom;
+extern f32 cameraZoomVal[3];
 extern s16 currentSaveSlot;
 
 void ReadController(s32 cntlr);
@@ -205,6 +210,9 @@ typedef struct G64Slot {
     u8 caveStage;
     u8 disableZoom;
     u8 caveStagePad[2];
+    /* The step of this player's camera distance, which their C-down chooses (camera.c). */
+    s16 cameraZoom;
+    s16 cameraZoomPad;
     /* The state of this player's camera zones (puzzle.c, PuzzleSwapCameraState), made the first time they run. */
     PTR32(u8) puzzleState;
     /* This player's frog tongue. */
@@ -229,6 +237,10 @@ static PTR32(G64Cave) globalCave;
 static PTR32(G64Slot) startSlot;
 /* The level has given its opening camera way to the normal one (G64ExtraPlayersStep). */
 static s32 ready;
+/* The Forge's parked players (below). */
+static u32 forgeParked;
+s32 G64ForgeParked(s32 player);
+static void forge_forget(s32 player);
 /* The players, by number, who came into this level after it started (G64AddPlayer). */
 static u32 cameLate;
 /* Online: where the first player's glove was on the level's first played frame, the level's start. A level's opening
@@ -422,6 +434,7 @@ static void swap_slot(G64Slot *s) {
     swap_bytes(&garibCount, &s->garibCount, sizeof(s16));
     swap_bytes(&gameInfo.caveStage, &s->caveStage, 1);
     swap_bytes(&disableZoom, &s->disableZoom, 1);
+    swap_bytes(&cameraZoom, &s->cameraZoom, sizeof(s16));
     swap_bytes(&tongueBullet, &s->tongueBullet, sizeof(tongueBullet));
     swap_bytes(&tongueTime, &s->tongueTime, sizeof(f32));
     swap_bytes(&tongueStuck, &s->tongueStuck, sizeof(s32));
@@ -571,6 +584,8 @@ static G64Slot *copy_globals(void) {
     s->spbCrosshairAlpha = spbCrosshairAlpha;
     s->ballPain = ballPain;
     s->caveStage = gameInfo.caveStage;
+    /* A new player's camera starts at the step that a level starts with (game.c). */
+    s->cameraZoom = 1;
     if (globalCave)
         s->cave = *(G64Cave *)globalCave;
     clone_slot_blocks(s);
@@ -854,7 +869,10 @@ static s8 ballOwner[G64_MAX_PLAYERS];
 static u32 ballKill;
 
 void G64ExtraPlayersFree(void) {
+    /* A script's clones and surface (g64mods.c) live on the level's heap too. */
+    G64ModsFree();
     texLoaded = 0;
+    forgeParked = 0;
     forget_ball_owners();
     forget_tips();
     forget_cameo();
@@ -976,6 +994,9 @@ void G64ExtraPlayersStep(void) {
     for (i = 1; i < slotCount; i++) {
         G64Slot *s = slots[i];
         if (!s)
+            continue;
+        /* A player in the Forge's edit mode has no part of the frame. */
+        if (G64ForgeParked(g64Member[i]))
             continue;
         swap_slot(s);
         /* Sounds made in this player's own update are theirs (the sound table, soundtable.h). */
@@ -1154,6 +1175,10 @@ u32 G64ActorTint(Actor *a) {
     c = G64TitleTint(a);
     if (c)
         return c;
+    /* A script's clone of a glove (g64mods.c). */
+    c = G64ModsTint(a);
+    if (c)
+        return c;
     p = G64ActorOwner(a, &isBall);
     if (p < 0)
         return 0;
@@ -1312,6 +1337,12 @@ s32 G64HasPlayer(s32 player) {
     return slot_of(player) >= 0;
 }
 
+/* 1 once the level's opening has ended and the other players have their gloves, as copies of the first player's
+   (G64ExtraPlayersStep). Online the start copy for players who come later is taken then too. */
+s32 G64PlayersReady(void) {
+    return ready != 0;
+}
+
 extern Vec3 handStart;
 
 /* Moves an actor by d, and stops it. */
@@ -1338,6 +1369,9 @@ void G64PlayerAction(s32 player, s32 action) {
         return;
     }
     if (action != G64_ACTION_CHECKPOINT)
+        return;
+    /* A player in the Forge's edit mode stays out of play. */
+    if (G64ForgeParked(player))
         return;
     if (i == 0) {
         h = &hand, b = &ball, c = &camera, ci = &cameraInfo.actor;
@@ -1407,6 +1441,7 @@ void G64AddPlayer(s32 player) {
             slotCount = 1;
         new_late_slot(i);
         slotCount = g64Players;
+        G64CheatArrive(i);
     }
 }
 
@@ -1499,7 +1534,8 @@ s32 G64PlayerExits(s32 type, s32 complete) {
 
 void G64CheckExit(Platform *platform) {
     s32 i, useHand, needBall;
-    if (!deltaTick)
+    /* A script may hold the exits shut (g64mods.c). */
+    if (!deltaTick || G64ModsExitLocked())
         return;
     needBall = G64ExitNeedsBall(platform, &useHand);
     for (i = 0; i < g64Players && i < G64_MAX_PLAYERS; i++) {
@@ -1728,10 +1764,51 @@ s32 G64Level(void) {
 
 void G64LuaFrame(void);
 
+/* A cheat's send (g64cheats.h): for each player the level they leave for, plus 1, and its world. A session event
+   sets it right before a frame, and that frame's G64SetPresent makes the exit. Part of the game's state. */
+static u8 cheatSend[G64_MAX_PLAYERS], cheatSendWorld[G64_MAX_PLAYERS];
+
+void G64CheatSend(u32 players, s32 level, s32 world) {
+    s32 p;
+    if (level < 0 || level >= NUM_LEVELS || world < 0 || world >= NUM_WORLDS)
+        return;
+    for (p = 0; p < G64_MAX_PLAYERS; p++)
+        if (((players >> p) & 1) && slot_of(p) >= 0) {
+            cheatSend[p] = (u8)(level + 1);
+            cheatSendWorld[p] = (u8)world;
+        }
+}
+
+/* The player leaves for the level, as by an exit. The session's rule of one world at a time doesn't hold them. */
+static void player_sent(s32 player, s32 level, s32 world) {
+    u32 bit = 1u << player;
+    G64ExitRecord *r;
+    if ((gone & bit) || g64ExitCount >= G64_MAX_PLAYERS || slot_of(player) < 0)
+        return;
+    /* A player in the Forge's edit mode stays out of play, in their level. */
+    if (G64ForgeParked(player))
+        return;
+    gone |= bit;
+    leaving |= bit;
+    r = &g64Exits[g64ExitCount++];
+    r->player = player;
+    r->type = G64_CHEAT_EXIT;
+    r->complete = 0;
+    r->level = level;
+    r->world = world;
+    G64ReadSave(&r->save);
+}
+
 void G64SetPresent(u32 present) {
     s32 p, i;
     g64ExitCount = 0;
     memset(portalShut, 0, sizeof portalShut);
+    G64CheatFrame();
+    for (p = 0; p < G64_MAX_PLAYERS; p++)
+        if (cheatSend[p]) {
+            player_sent(p, cheatSend[p] - 1, cheatSendWorld[p]);
+            cheatSend[p] = 0;
+        }
     /* A test's exits at set frames (g64TestExits): the same on every machine, since every copy holds them. */
     for (i = 0; i < G64_TEST_EXITS; i++) {
         G64TestExit *t = &g64TestExits[i];
@@ -1759,6 +1836,8 @@ void G64SetPresent(u32 present) {
     lastPresent = present;
     /* A level pack's script runs once a frame, here: after the players of this frame are in, before the game's
        own step (src/port/g64lua.c). Without a script it does nothing. */
+    /* The clones' paths take this frame's gloves first (g64mods.c). */
+    G64ModsFrame();
     G64LuaFrame();
 }
 
@@ -1785,11 +1864,14 @@ void G64StartPlayers(u32 present) {
     leaving = gone = 0;
     g64ExitCount = 0;
     framesRun = 0;
+    forgeParked = 0;
+    memset(cheatSend, 0, sizeof cheatSend);
 }
 
 void G64RemovePlayer(s32 player) {
     s32 i = slot_of(player), j, blocks = 1;
     forget_tip(player);
+    forge_forget(player);
     if (cameoStarter == player + 1)
         cameoStarter = 0;
     {
@@ -2932,7 +3014,8 @@ u32 G64TipReaders(const Vec3 *pos) {
 s32 G64TipOpen(u32 players, s32 tag, const Vec3 *pos) {
     s32 p, opened = 0;
     for (p = 0; p < G64_MAX_PLAYERS; p++) {
-        if (!(players & lastPresent & (1u << p)) || tipLine[p])
+        /* A player in the Forge's edit mode reads no tip: they have no button to close it with. */
+        if (!(players & lastPresent & (1u << p)) || tipLine[p] || G64ForgeParked(p))
             continue;
         tipLine[p] = (s16)(TipFirstLine(tag) + 1);
         tipTime[p] = 0;
@@ -3382,6 +3465,49 @@ s32 G64PlayerHoldsBall(s32 who) {
            || mode == HAND_ROTOR;
 }
 
+/* The mouse's wheel (weemitt's src/port/mouselook.c) presses C-down, which steps the camera's distance. This reads the
+   player's step and the order of the three steps from the nearest to the farthest, and changes nothing. Returns 1
+   when C-down would step the distance now: the player steers the glove or the ball, the game's camera follows them,
+   no level holds it and the level allows the zoom. */
+s32 G64PlayerCameraZoom(s32 who, s32 *step, s32 order[3]) {
+    s32 i = slot_of(who), k, j;
+    s32 method, mode, held, noZoom;
+    f32 dist[3];
+    if (i < 0 && who == 0 && g64Players <= 1)
+        i = 0;
+    *step = 1;
+    for (k = 0; k < 3; k++) {
+        order[k] = k;
+        dist[k] = cameraZoomVal[k];
+    }
+    /* A sort of three: the nearest step first. Equal distances keep the game's order. */
+    for (k = 1; k < 3; k++)
+        for (j = k; j > 0 && dist[order[j]] < dist[order[j - 1]]; j--) {
+            s32 t = order[j];
+            order[j] = order[j - 1];
+            order[j - 1] = t;
+        }
+    if (i < 0 || !slot_used(i))
+        return 0;
+    if (i == 0) {
+        *step = cameraZoom;
+        method = controlMethod;
+        mode = cameraInfo.mode;
+        held = cameraInfo.overrideTimer;
+        noZoom = disableZoom;
+    } else {
+        G64Slot *s = (G64Slot *)slots[i];
+        *step = s->cameraZoom;
+        method = s->controlMethod;
+        mode = s->cameraInfo.mode;
+        held = s->cameraInfo.overrideTimer;
+        noZoom = s->disableZoom;
+    }
+    if (*step < 0 || *step > 2)
+        return 0;
+    return !gamePaused && (method == CONTROL_HAND || method == CONTROL_BALL) && mode == 1 && held == 0 && !noZoom;
+}
+
 s32 G64PlayerHandMode(s32 who) {
     s32 i = slot_of(who);
     if (i < 0 && who == 0 && g64Players <= 1)
@@ -3538,6 +3664,12 @@ s32 G64WorldOrbiterDone(void) {
 s32 G64PlayerGaribs(s32 who) {
     s32 i = slot_of(who);
     return i < 0 || !slot_used(i) ? -1 : slot_player(i)->garibs;
+}
+
+/* The garibs that the level holds now: the number in the game's own count of garibs (overlay.c). */
+s32 G64LevelGaribs(void) {
+    extern s32 numGaribs;
+    return numGaribs;
 }
 
 s32 G64PlayerScore(s32 who) {
@@ -3837,4 +3969,329 @@ void G64TestLoseBall(s32 player) {
         slot_ball_control(i)->loseTimer = 2;
 }
 
+/* The Forge's edit mode (g64forge.h): a parked player's glove and ball are out of play, far above the level, and the
+   game runs no part of the frame for them. forgeParked has a bit for each parked player, by number. */
+#include "g64forge.h"
+
+s32 G64ForgeParked(s32 player) {
+    return player >= 0 && player < G64_MAX_PLAYERS && ((forgeParked >> player) & 1);
+}
+
+u32 G64ForgeParkedBits(void) {
+    return forgeParked;
+}
+
+/* 1 when a player holds the actor or is held by it. */
+s32 G64AnyPlayerHolds(Actor *a) {
+    s32 i;
+    for (i = 0; i == 0 || i < slotCount; i++)
+        if (slot_used(i) && slot_holds(i, a))
+            return 1;
+    return 0;
+}
+
+s32 G64ForgeGlobalsParked(void) {
+    return forgeParked != 0 && ((forgeParked >> (g64Member[0] & (G64_MAX_PLAYERS - 1))) & 1);
+}
+
+static void forge_forget(s32 player) {
+    if (player >= 0 && player < G64_MAX_PLAYERS)
+        forgeParked &= ~(1u << player);
+}
+
+/* The player's glove, ball and cameras are in the globals for these two. */
+static void forge_shift(const Vec3 *d) {
+    shift_actor(&hand, d);
+    shift_actor(&ball, d);
+    shift_actor(&camera, d);
+    shift_actor(&cameraInfo.actor, d);
+}
+
+/* 1 when the player in the globals may be parked now. A glove that is dying, that an enemy holds or that rides
+   something stays in play. */
+static s32 forge_may_park(s32 player) {
+    return !handControl.deathTimer && !handControl.attachedTo && !ballControl.enemy
+           && (hand.link == NULL || hand.link == &ball) && restarts[player].timer == 0
+           && (controlMethod == CONTROL_HAND || controlMethod == CONTROL_BALL);
+}
+
+/* The game's opening and closing scenes run by a count of frames, with objects of their own that a frame of the
+   count makes and a later frame reads (DoIntroEffects, DoOutroEffects in game.c). A parked player holds the scene
+   in its level past the frames that end it. Nobody edits there. */
+static s32 forge_level_lets(s32 player, s32 i) {
+    return i >= 0 && g64Online && ready && !G64ForgeParked(player) && !gameInfo.cameoActive && !gamePaused
+           && gameInfo.level != INTRO && gameInfo.level != OUTRO
+           && GameBeingPlayed() && !(i > 0 && !slot_used(i));
+}
+
+s32 G64ForgeCanPark(s32 player) {
+    s32 i = slot_of(player);
+    /* In a view, G64SwapPlayer has put the player in the globals already. */
+    s32 swap = i > 0 && swapped != i;
+    s32 ok;
+    if (!forge_level_lets(player, i))
+        return 0;
+    if (swap)
+        swap_slot((G64Slot *)slots[i]);
+    ok = forge_may_park(player);
+    if (swap)
+        swap_slot((G64Slot *)slots[i]);
+    return ok;
+}
+
+s32 G64ForgePark(s32 player) {
+    s32 i = slot_of(player);
+    Vec3 d;
+    s32 ok;
+    if (!forge_level_lets(player, i))
+        return 0;
+    if (i > 0)
+        swap_slot((G64Slot *)slots[i]);
+    ok = forge_may_park(player);
+    if (ok) {
+        d.x = 0.0f;
+        d.y = G64_FORGE_PARK_LIFT;
+        d.z = 0.0f;
+        forge_shift(&d);
+        /* A platform waits for a ball or a glove that rests on it (MovePlatform). */
+        hand.obj->platform = NULL;
+        ball.obj->platform = NULL;
+        hand.obj->onGround = 0;
+        ball.obj->onGround = 0;
+        /* They come back at rest. */
+        ZERO_VECTOR(&hand.vel);
+        ZERO_VECTOR(&ball.vel);
+        /* A tip they were reading closes. */
+        forget_tip(player);
+        forgeParked |= 1u << player;
+    }
+    if (i > 0)
+        swap_slot((G64Slot *)slots[i]);
+    return ok;
+}
+
+/* Where a player who leaves edit mode at a place comes back (Altitude, the game's own look for the floor below a
+   point). Over a floor: just above it. Under a floor within FORGE_FALL above (the edit camera went through it): on
+   that floor. A place under the level's water, or over nothing: where the player was parked. */
+#define FORGE_FALL 1500.0f
+#define FORGE_ABOVE_FLOOR 30.0f
+static s32 forge_under_water(Vec3 *at) {
+    Water *w;
+    for (w = waterList.head.next; w != &waterList.head && w != NULL; w = w->next)
+        if (IsPointWithinBox(&w->box, at) && at->y < w->height)
+            return 1;
+    return 0;
+}
+
+static void forge_landing(Vec3 *at, const Vec3 *parkedAt) {
+    Vec3 p = *at;
+    Vec3 *floor;
+    Platform *plat;
+    f32 a = Altitude(&p, &floor, &plat, NULL);
+    if (a >= 0.0f) {
+        if (a > FORGE_ABOVE_FLOOR)
+            at->y = p.y - a + FORGE_ABOVE_FLOOR;
+    } else {
+        p.y = at->y + FORGE_FALL;
+        a = Altitude(&p, &floor, &plat, NULL);
+        if (a >= 0.0f && a < FORGE_FALL)
+            at->y = p.y - a + FORGE_ABOVE_FLOOR;
+        else
+            a = -1.0f;
+    }
+    if (a < 0.0f || forge_under_water(at))
+        *at = *parkedAt;
+}
+
+s32 G64ForgeGround(const f32 from[3], const f32 to[3], f32 lift, f32 out[3]) {
+    Vec3 p, q, *floor;
+    Platform *plat;
+    Water *w;
+    f32 d[3], len, done, a, lastY = from[1];
+    s32 k, hit = 0;
+    for (k = 0; k < 3; k++)
+        d[k] = to[k] - from[k];
+    len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    out[0] = to[0], out[1] = to[1], out[2] = to[2];
+    if (!(len > 0.001f && len < 20000.0f))
+        return 0;
+    for (done = 10.0f; !hit; done += 10.0f) {
+        if (done > len)
+            done = len;
+        p.x = from[0] + d[0] * done / len;
+        p.y = from[1] + d[1] * done / len;
+        p.z = from[2] + d[2] * done / len;
+        /* A floor that lies under the height of the step before, and over this step's point: the way went through
+           it. */
+        q = p;
+        q.y = (lastY > p.y ? lastY : p.y) + 2.0f;
+        a = Altitude(&q, &floor, &plat, NULL);
+        if (a >= 0.0f && q.y - a > p.y) {
+            out[0] = p.x, out[1] = q.y - a + lift, out[2] = p.z;
+            hit = 1;
+        }
+        lastY = p.y;
+        if (done >= len)
+            break;
+    }
+    p.x = out[0], p.y = out[1], p.z = out[2];
+    /* Under a water: in its box, or below its box where the way met no floor. */
+    for (w = waterList.head.next; w != &waterList.head && w != NULL; w = w->next)
+        if (p.x >= w->box.pos.x && p.x <= w->box.pos.x + w->box.size.x && p.z >= w->box.pos.z
+            && p.z <= w->box.pos.z + w->box.size.z && p.y < w->height + lift && (p.y >= w->box.pos.y || !hit)) {
+            p.y = w->height + lift;
+            out[1] = p.y;
+        }
+    return hit;
+}
+
+s32 G64ForgeUnpark(s32 player, f32 x, f32 y, f32 z) {
+    s32 i = slot_of(player);
+    Vec3 d, at, parkedAt;
+    if (i < 0 || !G64ForgeParked(player) || (i > 0 && !slot_used(i)))
+        return 0;
+    if (i > 0)
+        swap_slot((G64Slot *)slots[i]);
+    at.x = x;
+    at.y = y;
+    at.z = z;
+    parkedAt = hand.pos;
+    parkedAt.y -= G64_FORGE_PARK_LIFT;
+    forge_landing(&at, &parkedAt);
+    x = at.x;
+    y = at.y;
+    z = at.z;
+    d.x = x - hand.pos.x;
+    d.y = y - hand.pos.y;
+    d.z = z - hand.pos.z;
+    if (IsHandHoldingBall() || ball.link == &hand) {
+        forge_shift(&d);
+    } else {
+        /* A ball that was left behind comes back just above the glove, as after "Back to checkpoint". */
+        shift_actor(&hand, &d);
+        shift_actor(&camera, &d);
+        shift_actor(&cameraInfo.actor, &d);
+        d.x = x - ball.pos.x;
+        d.y = y + G64_BALL_DROP - ball.pos.y;
+        d.z = z - ball.pos.z;
+        shift_actor(&ball, &d);
+    }
+    forgeParked &= ~(1u << player);
+    if (i > 0)
+        swap_slot((G64Slot *)slots[i]);
+    return 1;
+}
+
+/* ---- For scripts: a player's death, respawn and start (src/port/g64lua.c, src/game/g64mods.c) */
+
+void KillHand(s16 type);
+
+/* 1 when the player's glove is out of play for a script's kill: parked in the Forge's edit mode, held for a cameo, or
+   reading a tip. Run with the player in the globals. */
+static s32 kill_held(s32 who) {
+    return G64ForgeParked(who) || G64CameoHeld() || G64TipHeld();
+}
+
+/* 1 while the player's glove dies or comes back: its death's countdown runs, its health is 0, or its checkpoint's
+   respawn runs (RestartPlayer). A glove that dies under a script's flood is under it until its respawn moves it. */
+s32 G64PlayerDying(s32 who) {
+    s32 i = slot_of(who);
+    HandControl *hc;
+    G64Restart *r;
+    if (i < 0 || !slot_used(i))
+        return 0;
+    hc = slot_hand_control(i);
+    if (hc->deathTimer || slot_player(i)->health <= 0)
+        return 1;
+    if (!G64PerPlayerRestart())
+        return hc->checkpoint != NULL && hc->checkpoint->restartGate && hc->checkpoint->restartGate->restartTimer;
+    r = restart_of(i);
+    if (r->valid)
+        return r->timer != 0;
+    return hc->checkpoint != NULL && hc->checkpoint->restartGate && hc->checkpoint->restartGate->restartTimer;
+}
+
+/* For scripts: kills the player's glove now, by the game's own death (KillHand), as a fall out of the level does.
+   Nothing happens to a glove that dies or comes back already, or that is out of play (kill_held). Returns 1 when the
+   glove dies. The death is counted and reported to the script as any other. */
+s32 G64KillPlayer(s32 who) {
+    s32 i = slot_of(who);
+    s32 killed = 0;
+    if (i < 0 || !slot_used(i) || !GameBeingPlayed() || G64PlayerDying(who))
+        return 0;
+    if (i == 0) {
+        if (swapped || logicSlot)
+            return 0;
+        if (!kill_held(who)) {
+            KillHand(HURT_GO_BACKWARDS);
+            killed = 1;
+        }
+    } else if (G64HazardBegin(i)) {
+        if (!kill_held(who)) {
+            KillHand(HURT_GO_BACKWARDS);
+            killed = 1;
+        }
+        G64HazardEnd(i);
+    }
+    return killed;
+}
+
+/* For scripts: where the player's glove comes back after a death: their last checkpoint, or the level's start. */
+s32 G64RespawnPlace(s32 who, f32 *x, f32 *y, f32 *z) {
+    s32 i = slot_of(who);
+    HandControl *hc;
+    const Vec3 *at;
+    if (i < 0 || !slot_used(i))
+        return 0;
+    hc = slot_hand_control(i);
+    at = hc->checkpoint != NULL ? &hc->checkpoint->actor.pos : &handStart;
+    *x = at->x;
+    *y = at->y;
+    *z = at->z;
+    return 1;
+}
+
+/* For scripts: the player starts the level again. Their checkpoints are forgotten: the level's first one is theirs
+   again, and every later one counts as new. The glove, ball and camera go there, as by "Back to checkpoint". A
+   glove that dies or comes back is left alone. Returns 1 when the player was moved. */
+s32 G64PlayerToStart(s32 who) {
+    s32 i = slot_of(who);
+    G64Restart *r;
+    if (i < 0 || !slot_used(i) || !GameBeingPlayed() || G64PlayerDying(who) || G64ForgeParked(who))
+        return 0;
+    if (G64PerPlayerRestart()) {
+        r = restart_init(i);
+        if (r->touchedCount > 0 && r->touched[0] != NULL) {
+            Platform *first = r->touched[0];
+            r->touchedCount = 1;
+            r->gate = first;
+            r->timer = 0;
+            r->cameraPos = r->touchedCamera[0];
+            slot_hand_control(i)->checkpoint = first;
+        }
+    }
+    G64PlayerAction(who, G64_ACTION_CHECKPOINT);
+    return 1;
+}
+
+/* For a script's clones (g64mods.c): the player's glove as the game has it now, or NULL. */
+Actor *G64PlayerGlove(s32 who) {
+    s32 i = slot_of(who);
+    if (i < 0 || !slot_used(i))
+        return NULL;
+    return slot_glove(i);
+}
+
+/* 1 when the actor is one of the players' gloves or balls, or their proxies. */
+s32 G64IsPlayerActor(Actor *a) {
+    s32 i;
+    if (a == &hand || a == &ball)
+        return 1;
+    for (i = 1; i < slotCount; i++)
+        if (a == proxyHand[i] || a == proxyBall[i])
+            return 1;
+    return 0;
+}
+
 PORT_C_END
+

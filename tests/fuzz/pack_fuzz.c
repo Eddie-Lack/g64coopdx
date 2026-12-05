@@ -1,7 +1,8 @@
 /* A libFuzzer target for the level pack's parsers (src/client/pack.h): the manifest, the level file's outside
  * check, the script's check, a pack from bytes with its models.bin, the level file's object ids and their rule, a
  * joiner's download split by an offer's four sizes (g64_pack_from_blob, g64_pack_from_download), and the reader of a
- * ROM's level files. A manifest that parses has a name of printable characters and a level in range.
+ * ROM's level files. A manifest that parses has a name of printable characters and a level in range, or none (-1:
+ * a pack of a script alone).
  *
  * Build and run: make fuzz (clang with -fsanitize=fuzzer). */
 #include <stddef.h>
@@ -65,7 +66,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     memset(&p, 0, sizeof p);
     if (g64_pack_parse_manifest(data, size, &p) == 0) {
         size_t i, n = strlen(p.name);
-        if (n < 1 || n > G64_PACK_NAME || p.level < 0 || p.level >= G64_PACK_LEVELS)
+        if (n < 1 || n > G64_PACK_NAME || p.level < -1 || p.level >= G64_PACK_LEVELS)
             __builtin_trap();
         for (i = 0; i < n; i++)
             if (p.name[i] < 32 || p.name[i] > 126)
@@ -91,11 +92,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const uint8_t *script = sn ? rest + mn + ln : NULL, *models = on ? rest + mn + ln + sn : NULL;
         char err[160];
         g64_pack a, b;
-        if (g64_pack_from_bytes(rest, mn, rest + mn, ln, script, sn, models, on, &table, data[1] >> 7, &a, err,
+        if (g64_pack_from_bytes(rest, mn, ln ? rest + mn : NULL, ln, script, sn, models, on, &table, data[1] >> 7, &a, err,
                                 sizeof err) == 0) {
             g64_pack_layout l;
-            if (a.manifestSize != mn || a.levSize != ln || a.scriptSize != sn || a.modelsSize != on || a.level < 0 ||
-                a.level >= G64_PACK_LEVELS || (data[1] >> 7 && g64_pack_check_strict(&a, NULL) != NULL))
+            if (a.manifestSize != mn || a.levSize != ln || a.scriptSize != sn || a.modelsSize != on || a.level < -1 ||
+                a.level >= G64_PACK_LEVELS || (data[1] >> 7 && a.lev && g64_pack_check_strict(&a, NULL) != NULL))
+                __builtin_trap();
+            /* A pack without a level is a script alone: no level file and no models. */
+            if ((a.level < 0) != (a.lev == NULL) || (a.level < 0 && (ln || !a.script || a.models)))
                 __builtin_trap();
             if (a.models && (a.modelsSize > G64_PACK_MODELS_MAX ||
                              g64_models_check(a.models, a.modelsSize, g64_bank_exists, NULL, NULL, NULL) != NULL ||
@@ -127,7 +131,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 for (i = 0; i < 16; i++)
                     if (buf[i] != 0xA5)
                         __builtin_trap();
-                if (memcmp(buf + l.levAt, a.lev, ln) != 0 || (sn && memcmp(buf + l.scriptAt, a.script, sn) != 0) ||
+                if ((ln && memcmp(buf + l.levAt, a.lev, ln) != 0) || (sn && memcmp(buf + l.scriptAt, a.script, sn) != 0) ||
                     l.scriptAt != l.levAt + ln || gapAt > gapEnd)
                     __builtin_trap();
                 for (i = gapAt; i < gapEnd; i++)
@@ -174,7 +178,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             if (a.manifestSize != s[0] || a.levSize != s[1] || a.scriptSize != s[2] || a.modelsSize != s[3] ||
                 s[0] + s[1] + s[2] + s[3] != n)
                 __builtin_trap();
-            if (g64_pack_from_bytes(rest, s[0], rest + s[0], s[1], s[2] ? rest + s[0] + s[1] : NULL, s[2],
+            if (g64_pack_from_bytes(rest, s[0], s[1] ? rest + s[0] : NULL, s[1], s[2] ? rest + s[0] + s[1] : NULL, s[2],
                                     s[3] ? rest + s[0] + s[1] + s[2] : NULL, s[3], &table, data[0] >> 7, &b, err,
                                     sizeof err) != 0 ||
                 memcmp(a.id, b.id, sizeof a.id) != 0)

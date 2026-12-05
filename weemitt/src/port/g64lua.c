@@ -301,6 +301,7 @@ int G64PlayerPosition(int p, float *x, float *y, float *z);
 int G64BallPosition(int p, float *x, float *y, float *z);
 int G64PlayerBallType(int p);
 int G64PlayerGaribs(int p);
+int G64LevelGaribs(void);
 int G64PlayerHealth(int p);
 int G64PlayerLives(int p);
 void G64HurtPlayer(int p);
@@ -317,6 +318,20 @@ int G64FramesRun(void);
 int G64Level(void);
 void port_log(const char *fmt, ...);
 void port_dma(void *dst, unsigned int devAddr, unsigned int size);
+/* For game modes (weemitt's g64players.c and g64mods.c). */
+int G64KillPlayer(int p);
+int G64PlayerDying(int p);
+int G64RespawnPlace(int p, float *x, float *y, float *z);
+int G64PlayerToStart(int p);
+int G64FindExit(int type, float *x, float *y, float *z);
+void G64SetExitLock(int on);
+void G64SetSurface(int kind, float y);
+void G64SetClone(int k, int player, int delay);
+void G64RemoveClone(int k);
+int G64ClonePosition(int k, float *x, float *y, float *z);
+int G64GaribTotal(void);
+int G64GaribState(int k, float *x, float *y, float *z);
+int G64TintGarib(int k, unsigned int rgb);
 
 /* A player's number from a script: 0 to 15. */
 static int player_arg(lua_State *L, int i) {
@@ -386,6 +401,11 @@ static int api_ball_type(lua_State *L) {
 static int api_garibs(lua_State *L) {
     int p = player_arg(L, 1);
     return count_result(L, p, G64PlayerGaribs(p));
+}
+
+static int api_level_garibs(lua_State *L) {
+    lua_pushinteger(L, G64LevelGaribs());
+    return 1;
 }
 
 static int api_health(lua_State *L) {
@@ -595,17 +615,159 @@ static int api_place(lua_State *L) {
     return 0;
 }
 
+/* ---- Calls for game modes (docs/scripts.md, "Game modes") */
+
+static int push_place(lua_State *L, int ok, float x, float y, float z) {
+    if (!ok) {
+        return 0;
+    }
+    lua_pushnumber(L, x);
+    lua_pushnumber(L, y);
+    lua_pushnumber(L, z);
+    return 3;
+}
+
+/* game.kill(p): the player's glove dies now, by the game's own death. Gives true when it died: false for a glove
+   that is dying or coming back already, or that the game holds out of play (edit mode, a cameo, a tip). */
+static int api_kill(lua_State *L) {
+    int p = player_arg(L, 1);
+    lua_pushboolean(L, G64PlayerInLevel(p) && G64KillPlayer(p));
+    return 1;
+}
+
+/* game.dying(p): true while the player's glove dies or comes back at its checkpoint. */
+static int api_dying(lua_State *L) {
+    int p = player_arg(L, 1);
+    if (!G64PlayerInLevel(p)) {
+        return 0;
+    }
+    lua_pushboolean(L, G64PlayerDying(p));
+    return 1;
+}
+
+/* game.checkpoint(p): where the player's glove comes back after a death. */
+static int api_checkpoint(lua_State *L) {
+    int p = player_arg(L, 1);
+    float x = 0, y = 0, z = 0;
+    int ok = G64PlayerInLevel(p) && G64RespawnPlace(p, &x, &y, &z);
+    return push_place(L, ok, x, y, z);
+}
+
+/* game.to_start(p): the player starts the level again: back to its first checkpoint, with the later ones new again. */
+static int api_to_start(lua_State *L) {
+    int p = player_arg(L, 1);
+    lua_pushboolean(L, G64PlayerInLevel(p) && G64PlayerToStart(p));
+    return 1;
+}
+
+/* game.exit_pos(): where the level's exit is, the one that finishes the level. Nothing for a level without one. */
+static int api_exit_pos(lua_State *L) {
+    float x = 0, y = 0, z = 0;
+    int ok = G64FindExit(1, &x, &y, &z);
+    return push_place(L, ok, x, y, z);
+}
+
+/* game.lock_exit(on): while on, the level's exits take no player. */
+static int api_lock_exit(lua_State *L) {
+    luaL_checkany(L, 1);
+    G64SetExitLock(lua_toboolean(L, 1));
+    return 0;
+}
+
+/* game.set_surface(kind, y): a flat surface over the whole level at height y: "water", "lava", or "none". */
+static int api_set_surface(lua_State *L) {
+    static const char *const kinds[] = {"none", "water", "lava", NULL};
+    int kind = luaL_checkoption(L, 1, NULL, kinds);
+    float y = kind ? coord_arg(L, 2) : 0.0f;
+    G64SetSurface(kind, y);
+    return 0;
+}
+
+/* A clone's number from a script: 0 to 63. */
+static int clone_arg(lua_State *L, int i) {
+    lua_Integer k = luaL_checkinteger(L, i);
+    luaL_argcheck(L, k >= 0 && k < 64, i, "a clone's number is 0 to 63");
+    return (int)k;
+}
+
+/* game.clone(k, p, frames): clone k follows player p's path from now on, that many frames behind, 1 to 599: it shows
+   once p has gone on for that long. game.clone(k) takes the clone away. */
+static int api_clone(lua_State *L) {
+    int k = clone_arg(L, 1);
+    int p;
+    lua_Integer d;
+    if (lua_isnoneornil(L, 2)) {
+        G64RemoveClone(k);
+        return 0;
+    }
+    p = player_arg(L, 2);
+    d = luaL_checkinteger(L, 3);
+    luaL_argcheck(L, d >= 1 && d < 600, 3, "a clone is 1 to 599 frames late");
+    G64SetClone(k, p, (int)d);
+    return 0;
+}
+
+/* game.clone_pos(k): where clone k is, while it shows. */
+static int api_clone_pos(lua_State *L) {
+    int k = clone_arg(L, 1);
+    float x = 0, y = 0, z = 0;
+    int ok = G64ClonePosition(k, &x, &y, &z);
+    return push_place(L, ok, x, y, z);
+}
+
+/* game.garib_count(): the level's ordinary garibs, the taken ones too. */
+static int api_garib_count(lua_State *L) {
+    lua_pushinteger(L, G64GaribTotal());
+    return 1;
+}
+
+/* A garib's number from a script: 0 to 9999. A number with no garib gives nothing. */
+static int garib_arg(lua_State *L, int i) {
+    lua_Integer k = luaL_checkinteger(L, i);
+    luaL_argcheck(L, k >= 0 && k < 10000, i, "a garib's number is 0 to 9999");
+    return (int)k;
+}
+
+/* game.garib(k): garib k's place and whether it can be taken now: x, y, z, true or false. */
+static int api_garib(lua_State *L) {
+    float x = 0, y = 0, z = 0;
+    int state = G64GaribState(garib_arg(L, 1), &x, &y, &z);
+    if (state < 0) {
+        return 0;
+    }
+    push_place(L, 1, x, y, z);
+    lua_pushboolean(L, state);
+    return 4;
+}
+
+/* game.tint_garib(k, color): garib k's color as 0xRRGGBB. 0xFFFFFF is its own. */
+static int api_tint_garib(lua_State *L) {
+    int k = garib_arg(L, 1);
+    lua_Integer c = luaL_checkinteger(L, 2);
+    luaL_argcheck(L, c >= 0 && c <= 0xFFFFFF, 2, "a color is 0 to 0xFFFFFF");
+    lua_pushboolean(L, G64TintGarib(k, (unsigned int)c));
+    return 1;
+}
+
 static int api_log(lua_State *L);
 
 static const luaL_Reg api[] = {{"frame", api_frame},         {"level", api_level},   {"has_player", api_has_player},
                                {"pos", api_pos},             {"place", api_place},   {"log", api_log},
                                {"ball_pos", api_ball_pos},   {"ball_type", api_ball_type},
                                {"garibs", api_garibs},       {"health", api_health}, {"lives", api_lives},
+                               {"level_garibs", api_level_garibs},
                                {"random", api_random},       {"hurt", api_hurt},
                                {"set_health", api_set_health}, {"show", api_show},
                                {"add_life", api_add_life},   {"spawn_pickup", api_spawn_pickup},
                                {"session", api_session},     {"add_session", api_add_session},
                                {"var", api_var},             {"set_var", api_set_var},
+                               {"kill", api_kill},           {"dying", api_dying},
+                               {"checkpoint", api_checkpoint}, {"to_start", api_to_start},
+                               {"exit_pos", api_exit_pos},   {"lock_exit", api_lock_exit},
+                               {"set_surface", api_set_surface},
+                               {"clone", api_clone},         {"clone_pos", api_clone_pos},
+                               {"garib_count", api_garib_count}, {"garib", api_garib},
+                               {"tint_garib", api_tint_garib},
                                {NULL, NULL}};
 
 /* ---- The sandbox */

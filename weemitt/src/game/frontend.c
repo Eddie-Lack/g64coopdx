@@ -698,7 +698,8 @@ const char *G64SlotName(s32 slot);
 
 void DrawScreen(s32 *cond) {
     /* g64coopdx: playing alone from the start screen, the title menu's set-up gives way to the file select, the
-       screen its START leads to (g64solo.c). */
+       screen its START leads to. Later in solo, the title menu's start takes the player back to the start screen
+       (g64solo.c). */
     if (currentScreen == 1 && currentAnim == 1 && G64SoloSkipTitle()) {
         currentScreen = screenList[1].spots[1].next;
         nextScreen = 13;
@@ -954,6 +955,10 @@ void doCopyMode(void) {
 
 INCLUDE_RODATA("asm/nonmatchings/frontend", ident_80100220);
 
+/* g64coopdx: 1 while SlotSelInit or SlotSelDone runs SlotSelRun. Their steps don't hand over on its answer, so
+   CONTINUE's press waits for the step of SlotSelRun itself. */
+static s32 slotSelNested;
+
 s32 SlotSelRun(s32 *act, Screen *me) {
     char temp[256];
     s32 x;
@@ -1119,6 +1124,22 @@ s32 SlotSelRun(s32 *act, Screen *me) {
         GetQuaternionFromXYZRot(&foregroundObjects[k]->rotQuat, &foregroundObjects[k]->rot);
     }
     if (!copyMode) {
+        {
+            /* g64coopdx: Singleplayer's CONTINUE picks its file as the player would: A on the first row, then the file
+               and A. Its NEW GAME presses A on the second row. A press comes in a tick. */
+            s32 G64SoloContinueNow(s32 spot);
+            s32 G64SoloNewGameNow(void);
+            s32 slot = deltaTick && !slotSelNested ? G64SoloContinueNow((s32)me->currentSpot) : -1;
+            if (slot == -2) {
+                *act = 4;
+            } else if (slot >= 0) {
+                currentSaveSlot = slot;
+                *act = 4;
+            } else if (deltaTick && !slotSelNested && !selectingSlots && G64SoloNewGameNow()) {
+                me->currentSpot = 2;
+                *act = 4;
+            }
+        }
         if (!me->currentSpot) {
             me->spots[0].x = currentSaveSlot * 50 + 35;
         }
@@ -1353,7 +1374,9 @@ s32 SlotSelInit(s32 *act, Screen *me) {
     /* The set-up runs once, in the first update of the original frame, and the screen runs through the frame. The
        step returns TRUE in the tick, and the next step starts with the next frame (see DrawScreen). */
     if (!DeltaFirst(&slotSelInitFrame)) {
+        slotSelNested = 1;
         SlotSelRun(act, me);
+        slotSelNested = 0;
         aborting = 0;
         return deltaTick;
     }
@@ -1383,14 +1406,18 @@ s32 SlotSelInit(s32 *act, Screen *me) {
     fgDirections[0] = 1;
     fgDirections[2] = 3;
     fgDirections[3] = 0;
+    slotSelNested = 1;
     SlotSelRun(act, me);
+    slotSelNested = 0;
     aborting = 0;
     return deltaTick;
 }
 
 s32 SlotSelDone(s32 *act, Screen *me) {
     if (!fadeDone) {
+        slotSelNested = 1;
         SlotSelRun(act, me);
+        slotSelNested = 0;
         spinOutFGObjects(3);
         MoveGloveOL();
         return FALSE;

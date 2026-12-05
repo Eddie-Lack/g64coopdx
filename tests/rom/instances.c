@@ -41,6 +41,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "../../src/client/canvas.h"
 #include "../../src/client/freecam.h"
 #include "../../src/client/instances.h"
 #include "../../src/client/levcheck.h"
@@ -430,6 +431,86 @@ static void join_later(Engine *e, const void *boot) {
     for (p = 0; p < PLAYERS; p++)
         g64_iclient_free(player[p]);
     g64_ihost_free(host);
+}
+
+int G64SongNow(void);
+int G64LevelSong(int num, int song);
+
+/* The level editor's canvas with a friend who comes in later, as the pause menu's Invite lets one: the host and its
+   player start alone in level 38 without its boss, with the edit flag and the seed 41. A second player comes at frame
+   200 and builds the canvas from the same ROM. Both games play the seed's song, with no desync. */
+static void editor_invite(Engine *e, void *boot) {
+    enum { RUN = 900 };
+    uint32_t none[16][2];
+    unsigned long romSize = 0;
+    const uint8_t *rom = engine_rom(e, &romSize);
+    uint8_t *lev = NULL, *with;
+    size_t levSize = 0, levAt;
+    const char *why;
+    int p, songs[2] = {-1, -1}, before = failed;
+    char what[200];
+    memset(none, 0, sizeof none);
+    why = g64_canvas_level(rom, romSize, &lev, &levSize);
+    check(why == NULL, "the canvas is made from the ROM's level 38");
+    if (why)
+        return;
+    levAt = (romSize + 15) & ~(size_t)15;
+    with = malloc(levAt + levSize);
+    if (!with) {
+        free(lev);
+        return;
+    }
+    memcpy(with, rom, romSize);
+    memset(with + romSize, 0, levAt - romSize);
+    memcpy(with + levAt, lev, levSize);
+    engine_load(e, boot);
+    engine_set_rom(e, with, (unsigned long)(levAt + levSize));
+    g64_instances_pack(G64_CANVAS_LEVEL, (unsigned)levAt, (unsigned)levSize);
+    g64_instances_canvas(1, 41);
+    count = 0;
+    for (p = 0; p < PLAYERS; p++)
+        player[p] = NULL;
+    host = g64_ihost_new_with(e, boot, PLAYERS, 1u, none, G64_CANVAS_LEVEL, DEADLINE, host_send, NULL);
+    player[0] = g64_iclient_new_with(e, boot, PLAYERS, 1u, none, 0, G64_CANVAS_LEVEL, WINDOW, DEADLINE, player_send,
+                                     &ids[0]);
+    check(host && player[0], "the level editor starts alone in the canvas");
+    if (host && player[0]) {
+        g64_ihost_set_edit(host, 1);
+        for (now = 0; now < RUN; now++) {
+            if (now == 200)
+                player[1] = g64_iclient_new_with(e, boot, PLAYERS, 1u, none, 1, G64_CANVAS_LEVEL, WINDOW, DEADLINE,
+                                                 player_send, &ids[1]);
+            deliver();
+            g64_ihost_tick(host);
+            for (p = 0; p < 2; p++)
+                if (player[p])
+                    g64_iclient_step(player[p], controller(p, g64_iclient_frame(player[p])));
+        }
+        for (p = 0; p < 2; p++) {
+            rb_engine_game *g = player[p] ? g64_iclient_game(player[p]) : NULL;
+            if (g) {
+                rb_engine_game_enter(g);
+                songs[p] = G64SongNow();
+            }
+            snprintf(what, sizeof what, "the canvas, player %d: level %d, %u desyncs, song %d", p,
+                     g ? g64_iclient_level(player[p]) : -1, player[p] ? g64_iclient_desyncs(player[p]) : 0, songs[p]);
+            check(g && g64_iclient_level(player[p]) == G64_CANVAS_LEVEL && g64_iclient_desyncs(player[p]) == 0 &&
+                      songs[p] == G64LevelSong(G64_CANVAS_LEVEL, 24) && songs[p] != 24,
+                  what);
+        }
+        snprintf(what, sizeof what, "the canvas with a friend: %u hash checks, %u mismatches",
+                 g64_ihost_hash_matches(host), g64_ihost_hash_mismatches(host));
+        check(g64_ihost_hash_matches(host) > 50 && g64_ihost_hash_mismatches(host) == 0, what);
+    }
+    for (p = 0; p < PLAYERS; p++)
+        g64_iclient_free(player[p]);
+    g64_ihost_free(host);
+    g64_instances_canvas(0, 0);
+    g64_instances_pack(-1, 0, 0);
+    engine_set_rom(e, rom, romSize);
+    free(with);
+    free(lev);
+    printf("%s a friend joins the level editor's canvas\n", failed != before ? "FAIL" : "ok  ");
 }
 
 int G64PortalShut(int player);
@@ -1634,6 +1715,7 @@ int main(int argc, char **argv) {
         g64_iclient_free(player[p]);
     g64_ihost_free(host);
     join_later(e, boot);
+    editor_invite(e, boot);
     first_ball(e, boot);
     chat_notes(e, boot);
     free_camera(e, boot);

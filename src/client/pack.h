@@ -7,14 +7,17 @@
  *               nothing else:
  *                 format=1
  *                 name=NAME      1 to 32 printable ASCII characters
- *                 level=N        the level whose place the pack's level takes (weemitt's enum Level, 0 to 47)
+ *                 level=N        the level whose place the pack's level takes (weemitt's enum Level, 0 to 47).
+ *                                A pack without it is a script alone: no level.lev and no models.bin, and a
+ *                                script.lua that plays in the game's own levels. Its level is -1.
  *   level.lev   the level, in the game's own format, as Glovebox writes it. It starts with its size (u32, big-endian).
+ *               Only a pack with level= has one.
  *   script.lua  a script, as Lua source text (weemitt/src/port/g64lua.c). A pack may have none.
  *   models.bin  the pack's own models and the numbers of retail banks (docs/discovery/model-banks.md, "The file").
  *               A pack may have none.
  *
  * The pack's id is the first 16 bytes of the BLAKE2b hash (32 bytes) of its canonical form: the text "g64pack 1",
- * a zero byte, then for pack.txt, level.lev and, if the pack has them, script.lua and models.bin, in that order: the
+ * a zero byte, then for pack.txt and, if the pack has them, level.lev, script.lua and models.bin, in that order: the
  * file's name, a zero byte, its length (u32, little-endian) and its bytes. Every machine of a session must have the
  * pack with the same id. A pack without models.bin has the id it had before models.bin was part of the format.
  *
@@ -48,7 +51,7 @@ typedef struct {
     uint8_t id[G64_PACK_ID];
     uint8_t *manifest; /* pack.txt's bytes as they were read, owned by the pack: the id is made from them */
     size_t manifestSize;
-    uint8_t *lev; /* the level file, owned by the pack (g64_pack_free) */
+    uint8_t *lev; /* the level file, owned by the pack (g64_pack_free), or NULL for a script alone */
     size_t levSize;
     uint8_t *script; /* the script's source, owned by the pack, or NULL */
     size_t scriptSize;
@@ -126,6 +129,16 @@ const char *g64_pack_check_strict(const g64_pack *p, size_t *at);
 /* The number of the level in rom whose file has the same bytes as the pack's, or -1. Such a pack holds game data: it
  * is a copy of a level of the ROM, and must not be sent to anyone. */
 int g64_pack_rom_level(const g64_pack *p, const uint8_t *rom, size_t size);
+/* The number of the ROM's level that the pack's level file is made from, or -1. A level file is made from one of
+ * the ROM's when at least G64_PACK_DERIVED_MIN of its tokens that place something are tokens of that level, byte for
+ * byte. A ROM level with few such tokens counts by its share: at least G64_PACK_DERIVED_FEW of them, and one in
+ * G64_PACK_DERIVED_SHARE or more. What else the file holds does not count: a level of the game with many objects
+ * added is still the game's. The Forge saves an edited level of the game as such a file. It holds game data: it
+ * plays on the machine that has it, and never travels (g64_pack_may_send). */
+#define G64_PACK_DERIVED_MIN 16
+#define G64_PACK_DERIVED_FEW 3
+#define G64_PACK_DERIVED_SHARE 3
+int g64_pack_rom_derived(const g64_pack *p, const uint8_t *rom, size_t size);
 /* ---- The level file's object ids against the banks the level will have (docs/discovery/model-banks.md, "The
  * level's object ids").
  *
@@ -179,6 +192,15 @@ void g64_pack_layout_fill(const g64_pack *p, const g64_pack_layout *l, uint8_t *
  * strict check and the bank check with banks again, since anything may have changed them. */
 int g64_pack_cache_dir(const char *base, const uint8_t id[G64_PACK_ID], char *out, size_t outSize);
 int g64_pack_cache_save(const char *base, const g64_pack *p, char *err, size_t errSize);
+/* Writes a pack's files into a folder, which is made if it isn't there. Each file is written beside its place and
+ * then moved there. Returns 0, or -1 with a message. */
+int g64_pack_save(const char *dir, const g64_pack *p, char *err, size_t errSize);
+/* Makes a pack in memory from a name, a level number and the files' bytes, which are copied: the manifest is
+ * written, and the whole is read as g64_pack_from_bytes reads a pack from a host (strict). Returns 0, or -1 with a
+ * message. The Forge saves a level with it. */
+int g64_pack_make(const char *name, int level, const uint8_t *lev, size_t levSize, const uint8_t *script,
+                  size_t scriptSize, const uint8_t *models, size_t modelsSize, const g64_pack_banks *banks,
+                  g64_pack *out, char *err, size_t errSize);
 int g64_pack_cache_load(const char *base, const uint8_t id[G64_PACK_ID], const g64_pack_banks *banks, g64_pack *out,
                         char *err, size_t errSize);
 void g64_pack_free(g64_pack *p);

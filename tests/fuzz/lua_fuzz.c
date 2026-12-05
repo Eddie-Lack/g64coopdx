@@ -54,6 +54,10 @@ int G64PlayerGaribs(int p) {
     return p == 0 ? frames / 10 : -1;
 }
 
+int G64LevelGaribs(void) {
+    return 11;
+}
+
 /* The level's puzzle variables, as the stand-in game keeps them. */
 static int puzzleVars[100];
 
@@ -94,6 +98,90 @@ int G64SpawnPickup(int kind, float x, float y, float z, int duration) {
         return 0;
     }
     pickupsMade++;
+    return 1;
+}
+
+/* The game modes' calls (weemitt's g64mods.c): the stand-in keeps what they set. Player 0's glove dies when it's
+   killed and stays dying; its checkpoint is at (5, 6, 7). The level has four garibs, and the third is taken. */
+static int dying, killed, toStart, exitLock, surfaceKind = -1, cloneAt[64][2];
+static float surfaceY;
+static unsigned garibTint[4] = {0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF};
+int G64KillPlayer(int p) {
+    if (p != 0 || dying) {
+        return 0;
+    }
+    dying = 1;
+    killed++;
+    return 1;
+}
+int G64PlayerDying(int p) {
+    return p == 0 && dying;
+}
+int G64RespawnPlace(int p, float *x, float *y, float *z) {
+    if (p != 0) {
+        return 0;
+    }
+    *x = 5;
+    *y = 6;
+    *z = 7;
+    return 1;
+}
+int G64PlayerToStart(int p) {
+    if (p != 0 || dying) {
+        return 0;
+    }
+    toStart++;
+    return 1;
+}
+int G64FindExit(int type, float *x, float *y, float *z) {
+    if (type != 1) {
+        return 0;
+    }
+    *x = 100;
+    *y = 200;
+    *z = 300;
+    return 1;
+}
+void G64SetExitLock(int on) {
+    exitLock = on;
+}
+void G64SetSurface(int kind, float y) {
+    surfaceKind = kind;
+    surfaceY = y;
+}
+void G64SetClone(int k, int p, int delay) {
+    cloneAt[k][0] = p + 1;
+    cloneAt[k][1] = delay;
+}
+void G64RemoveClone(int k) {
+    cloneAt[k][0] = 0;
+}
+int G64ClonePosition(int k, float *x, float *y, float *z) {
+    if (k < 0 || k >= 64 || cloneAt[k][0] == 0) {
+        return 0;
+    }
+    *x = (float)cloneAt[k][1];
+    *y = 0;
+    *z = (float)k;
+    return 1;
+}
+int G64GaribTotal(void) {
+    return 4;
+}
+int G64GaribState(int k, float *x, float *y, float *z) {
+    if (k < 0 || k >= 4) {
+        return -1;
+    }
+    *x = (float)k * 10;
+    *y = 1;
+    *z = 2;
+    return k != 2;
+}
+int G64TintGarib(int k, unsigned rgb) {
+    if (k < 0 || k >= 4) {
+        return 0;
+    }
+    garibTint[k] = rgb;
     return 1;
 }
 
