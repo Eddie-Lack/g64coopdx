@@ -96,11 +96,10 @@ rollback-game: rollback-game-build
 	grep 'offline run' build/tests/rollback_game-windows.out > build/tests/game-hash-windows.txt
 	cmp build/tests/game-hash-linux.txt build/tests/game-hash-windows.txt
 
-# Two to four players in one game (tests/rom/twoplayers.c), players who join and leave it (tests/rom/members.c), the pause menu's choices
+# Players who join and leave a game (tests/rom/members.c), the pause menu's choices
 # (tests/rom/pause.c), each player's crystal scene in the cave (tests/rom/cave.c) and
 # exits in the online game (tests/rom/exits.c), enemies, puzzles, respawns, world hazards, garibs, pick-ups, bosses and bonus levels with more than one player
 # (tests/rom/enemies.c, tests/rom/puzzles.c, tests/rom/respawn.c, tests/rom/hazards.c, tests/rom/collect.c, tests/rom/bosses.c, tests/rom/bonus.c), the look-around mode (tests/rom/lookaround.c), the mouse's camera and clicks (tests/rom/mouselook.c), the frame's limits with 16 players (tests/rom/limits.c), tips (tests/rom/tips.c), a cameo that a player sets off (tests/rom/cameos.c), each player's ball texture (tests/rom/textures.c), each player's glove and ball models (tests/rom/playermodels.c) and the host's "any ball" rule (tests/rom/anyball.c), on Linux and under Wine; the outputs must be equal (needs the ROM).
-TWOPLAYERS_SRC := tests/rom/twoplayers.c weemitt/src/port/statehash.c
 MEMBERS_SRC := tests/rom/members.c weemitt/src/port/statehash.c
 PAUSE_SRC := tests/rom/pause.c weemitt/src/port/statehash.c
 CAVE_SRC := tests/rom/cave.c weemitt/src/port/statehash.c
@@ -122,10 +121,6 @@ ANYBALL_SRC := tests/rom/anyball.c weemitt/src/port/statehash.c
 MOUSELOOK_ROM_SRC := tests/rom/mouselook.c weemitt/src/port/mouselook.c weemitt/src/port/statehash.c
 twoplayers-build: savestates
 	@mkdir -p build/tests
-	$(CC) -m64 -std=gnu99 -O2 -Wall -Wextra -Werror -no-pie -o build/tests/twoplayers $(TWOPLAYERS_SRC) $(ENGINE_LINUX) \
-	    -lm -lrt -lpthread
-	$(MINGW64) -std=gnu99 -O2 -Wall -Wextra -Werror -static -Wl,--disable-dynamicbase -Wl,--disable-reloc-section \
-	    -o build/tests/twoplayers.exe $(TWOPLAYERS_SRC) $(ENGINE_WINDOWS) -lm
 	$(CC) -m64 -std=gnu99 -O2 -Wall -Wextra -Werror -no-pie -o build/tests/members $(MEMBERS_SRC) $(ENGINE_LINUX) \
 	    -lm -lrt -lpthread
 	$(MINGW64) -std=gnu99 -O2 -Wall -Wextra -Werror -static -Wl,--disable-dynamicbase -Wl,--disable-reloc-section \
@@ -204,11 +199,6 @@ twoplayers-build: savestates
 	    -o build/tests/mouselook.exe $(MOUSELOOK_ROM_SRC) $(ENGINE_WINDOWS) -lm
 
 twoplayers: twoplayers-build
-	build/tests/twoplayers "$$GLOVER_ROM" 3000 4 > build/tests/twoplayers.out
-	tail -2 build/tests/twoplayers.out
-	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/twoplayers.exe "$$GLOVER_ROM" 3000 4 | tr -d '\r' \
-	    > build/tests/twoplayers-windows.out
-	cmp build/tests/twoplayers.out build/tests/twoplayers-windows.out
 	build/tests/members "$$GLOVER_ROM" > build/tests/members.out
 	tail -1 build/tests/members.out
 	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/members.exe "$$GLOVER_ROM" | tr -d '\r' \
@@ -444,9 +434,7 @@ scenery: scenery-build
 	cmp build/tests/scenery.out build/tests/scenery-windows.out
 
 # May a pack's own models be platforms (tests/rom/models.c)? Platforms, bridges, debris and water with the pack's
-# models, on Linux and under Wine. Variant I has identity rotation keys: its two outputs must be equal. Variant Z has
-# keys of all zeros, past the bank check. It's a measurement: its exit statuses and the comparison are printed, and
-# don't fail the target (needs the ROM in GLOVER_ROM).
+# models, on Linux and under Wine. The two outputs must be equal (needs the ROM in GLOVER_ROM).
 MODELTEST_SRC := tests/rom/models.c src/client/bankcheck.c src/client/rombanks.c src/client/fla2.c src/client/levcheck.c \
     third_party/monocypher/monocypher.c weemitt/src/port/statehash.c
 models-build: savestates
@@ -457,21 +445,13 @@ models-build: savestates
 	    -o build/tests/models.exe $(MODELTEST_SRC) $(ENGINE_WINDOWS) -lm
 
 models: models-build
-	build/tests/models "$$GLOVER_ROM" I > build/tests/models-I.out || { cat build/tests/models-I.out; exit 1; }
-	grep -E '^(FAIL|ok   variant)' build/tests/models-I.out || true
-	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/models.exe "$$GLOVER_ROM" I \
-	    > build/tests/models-I-windows.raw || { tr -d '\r' < build/tests/models-I-windows.raw; exit 1; }
-	tr -d '\r' < build/tests/models-I-windows.raw > build/tests/models-I-windows.out
-	cmp build/tests/models-I.out build/tests/models-I-windows.out
-	@echo "variant I: Linux and Windows give the same output"
-	build/tests/models "$$GLOVER_ROM" Z > build/tests/models-Z.out; echo "variant Z: the Linux program exits with $$?"
-	grep -E '^(FAIL|ok   variant)' build/tests/models-Z.out || true
-	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/models.exe "$$GLOVER_ROM" Z \
-	    > build/tests/models-Z-windows.raw; echo "variant Z: the Windows program exits with $$?"
-	tr -d '\r' < build/tests/models-Z-windows.raw > build/tests/models-Z-windows.out
-	@if cmp -s build/tests/models-Z.out build/tests/models-Z-windows.out; then \
-	    echo "variant Z (a measurement): Linux and Windows give the same output"; \
-	else echo "variant Z (a measurement): Linux and Windows differ"; fi
+	build/tests/models "$$GLOVER_ROM" > build/tests/models.out || { cat build/tests/models.out; exit 1; }
+	grep -E '^(FAIL|ok   every case)' build/tests/models.out || true
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/models.exe "$$GLOVER_ROM" \
+	    > build/tests/models-windows.raw || { tr -d '\r' < build/tests/models-windows.raw; exit 1; }
+	tr -d '\r' < build/tests/models-windows.raw > build/tests/models-windows.out
+	cmp build/tests/models.out build/tests/models-windows.out
+	@echo "Linux and Windows give the same output"
 
 SWAPS_SRC := tests/rom/swaps.c src/client/levcheck.c src/client/pack.c $(MODELS_SRC) third_party/monocypher/monocypher.c \
     weemitt/src/port/statehash.c

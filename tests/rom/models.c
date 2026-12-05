@@ -5,11 +5,10 @@
  * read their object's first rotation key when they're drawn. Landscape and background pieces don't: they're
  * drawn with a static matrix made from the level file's rotation.
  *
+ * The bank check refuses a key of all zeros (tests/net/bankcheck_test.c), and Glovebox writes the identity key.
+ *
  * The test builds a pack from scratch (tests/net/bankbuild.h): one 8 by 8 texture, a cube and a flat plate. Nothing
- * in it comes from the ROM. It has two variants of the same pack:
- *   I  each object's rotation key is the identity (0, 0, 0, 1). The bank check accepts it.
- *   Z  each key is all zeros, as Glovebox writes today. The bank check refuses it. The test loads it anyway, by
- *      setting the game's pack globals directly. This is a measurement only.
+ * in it comes from the ROM. Each object's rotation key is the identity (0, 0, 0, 1). The bank check accepts it.
  *
  * The cases put the pack's objects in level 13, near the glove's place in the level's first frame (read from a run
  * without the pack; the level file has no HAND_START): two PLATFORMs with a spin and a path, a ROPEBRIDGE, a
@@ -27,17 +26,15 @@
  * the converted matrices do. So the test also counts, in each frame's matrices, the matrices whose rotation part
  * holds those words, and apart from them the other words of 0x80008000 (two entries out of range, such as a far
  * translation). At frame SAVE_AT it saves the game, runs 100 frames, loads the save and runs the 100 frames again.
- * The two runs must give the same hash on every frame. In variant I no case may draw a NaN.
+ * The two runs must give the same hash on every frame. No case may draw a NaN.
  *
- * Guards, in both variants: the case's actors are in the level, the level never stops as unplayable, and calcMtx
- * stays 0. In the PLATFORM and the two bridge cases with a plank under the glove, a glove or a ball must stand on
- * or touch one of the pack's platforms. In variant Z the matrices must show the NaN in every case but the two
- * controls. That proves those cases drew their actors.
+ * Guards: the case's actors are in the level, the level never stops as unplayable, and calcMtx stays 0. In the
+ * PLATFORM and the two bridge cases with a plank under the glove, a glove or a ball must stand on or touch one of the
+ * pack's platforms.
  *
- * make models runs both variants on Linux and under Wine. Variant I must pass, and its outputs must be equal.
- * Variant Z only prints its exit statuses and whether its outputs are equal.
+ * make models runs it on Linux and under Wine. It must pass, and the two outputs must be equal.
  *
- * Usage: models ROM I|Z [FRAMES]. Without a ROM file it prints that it was skipped and exits with 0. */
+ * Usage: models ROM [FRAMES]. Without a ROM file it prints that it was skipped and exits with 0. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,7 +91,7 @@ static void *boot, *saved;
 static const uint8_t *rom;
 static unsigned long romSize;
 static unsigned frames = 3000;
-static int failed, variantZ;
+static int failed;
 static uint32_t symActors, symPlatforms, symCalcMtx, symDynamic, symHand, symBall;
 /* The pack's object bank in the game's memory, while a case runs: [packLo, packHi). */
 static uint32_t packLo, packHi;
@@ -112,7 +109,7 @@ static uint32_t be32(const uint8_t *p) {
 /* ---- The pack. */
 
 static BB bb;
-static uint8_t packI[1 << 16], packZ[1 << 16];
+static uint8_t pack[1 << 16];
 static size_t packN;
 static G64Models models;
 
@@ -134,11 +131,10 @@ static void make_deck(uint32_t flat) {
         bb_put16(bb.obj + faces + 2 * i, face[(i / 3) % 4][i % 3]);
 }
 
-/* Builds both variants. The rotation key is the third block of an object (bankbuild.h): x, y, z, w, then the time.
-   The builder writes the identity; variant Z sets the four values of the key to 0. */
+/* Builds the pack. The builder writes the identity rotation key (bankbuild.h). */
 static int build_pack(void) {
     BBObject s;
-    uint32_t cube, flat, rot;
+    uint32_t cube, flat;
     size_t at = 0;
     const char *why;
 
@@ -159,24 +155,12 @@ static int build_pack(void) {
     make_deck(flat);
     bb_entry(&bb, CUBE_ID, cube, 1);
     bb_entry(&bb, FLAT_ID, flat, 1);
-    packN = bb_end(&bb, packI, sizeof packI, 0, NULL, 0, NULL, 0);
+    packN = bb_end(&bb, pack, sizeof pack, 0, NULL, 0, NULL, 0);
     if (packN == 0)
         return 0;
-    memcpy(packZ, packI, packN);
-    why = g64_models_check(packI, packN, NULL, NULL, &models, &at);
-    check(why == NULL, why ? why : "variant I: the bank check accepts the pack");
-    if (why)
-        return 0;
-    rot = be32(bb.obj + cube + 0x24);
-    memset(packZ + models.objAt + rot, 0, 16);
-    rot = be32(bb.obj + flat + 0x24);
-    memset(packZ + models.objAt + rot, 0, 16);
-    {
-        G64Models mz;
-        why = g64_models_check(packZ, packN, NULL, NULL, &mz, &at);
-        check(why != NULL && strstr(why, "rotation key") != NULL, "variant Z: the bank check refuses the zero key");
-    }
-    return 1;
+    why = g64_models_check(pack, packN, NULL, NULL, &models, &at);
+    check(why == NULL, why ? why : "the bank check accepts the pack");
+    return why == NULL;
 }
 
 /* ---- The level files. */
@@ -449,7 +433,7 @@ static unsigned next(Bots *b) {
    touched one of the pack's platforms. */
 typedef struct {
     int stopped, calc;
-    unsigned mostMtx, framesMtx, framesBroken, firstBroken, lastBroken;
+    unsigned mostMtx, framesMtx;
     unsigned framesOtherWords, mostOtherWords;
     unsigned framesHandOn, framesBallOn;
 } Seen;
@@ -572,12 +556,6 @@ static void step(Bots *b, int players, int breakAt, Seen *seen) {
         seen->mostOtherWords = other;
     seen->framesOtherWords += other != 0;
     note_contacts(seen);
-    /* After the break the platform is gone, and only its debris can draw the cube. */
-    if (breakAt && b->frame > DEBRIS_AT + 1 && m != 0) {
-        if (!seen->framesBroken++)
-            seen->firstBroken = b->frame;
-        seen->lastBroken = b->frame;
-    }
 }
 
 /* A hash (FNV-1a) of objectMtxMore: the object matrices past the 256 in Dynamic. They're in port_win, outside the
@@ -688,7 +666,7 @@ static void run_case(int c, int players) {
     uint8_t *lev;
     size_t levN = 0;
     unsigned hashes[REPLAY], h0, k;
-    int actors = 0, before = 0, after = 0, control = c == C_LANDSCAPE || c == C_BACKGROUND, equal = 1;
+    int actors = 0, before = 0, after = 0, equal = 1;
     Bots b, keep;
     Seen seen;
     char line[300];
@@ -701,7 +679,7 @@ static void run_case(int c, int players) {
         check(0, "the case's level file");
         return;
     }
-    start(lev, levN, variantZ ? packZ : packI, players);
+    start(lev, levN, pack, players);
     free(lev);
     memset(&b, 0, sizeof b);
     memset(&seen, 0, sizeof seen);
@@ -789,21 +767,8 @@ static void run_case(int c, int players) {
                  players);
         check(seen.framesHandOn + seen.framesBallOn > 0, line);
     }
-    if (c == C_DEBRIS)
-        printf("  after the break, frames with NaN matrices: %u, from frame %u to %u\n", seen.framesBroken,
-               seen.firstBroken, seen.lastBroken);
-    if (variantZ) {
-        snprintf(line, sizeof line, "%s, %d players: the zero key %s the drawn matrices", caseName[c], players,
-                 control ? "does not reach" : "reaches");
-        check(control ? seen.framesMtx == 0 : seen.framesMtx > 0, line);
-        if (c == C_DEBRIS) {
-            snprintf(line, sizeof line, "%s, %d players: the debris draws the zero key", caseName[c], players);
-            check(seen.framesBroken > 0, line);
-        }
-    } else {
-        snprintf(line, sizeof line, "%s, %d players: no NaN reaches the drawn matrices", caseName[c], players);
-        check(seen.framesMtx == 0, line);
-    }
+    snprintf(line, sizeof line, "%s, %d players: no NaN reaches the drawn matrices", caseName[c], players);
+    check(seen.framesMtx == 0, line);
 }
 
 int main(int argc, char **argv) {
@@ -812,20 +777,17 @@ int main(int argc, char **argv) {
     int c;
     FILE *f = argc > 1 ? fopen(argv[1], "rb") : NULL;
     if (!f) {
-        printf("skipped: no ROM (models ROM I|Z [FRAMES])\n");
+        printf("skipped: no ROM (models ROM [FRAMES])\n");
         return 0;
     }
     fclose(f);
-    variantZ = argc > 2 && argv[2][0] == 'Z';
-    if (argc > 3) {
-        if (atoi(argv[3]) <= SAVE_AT + REPLAY) {
+    if (argc > 2) {
+        if (atoi(argv[2]) <= SAVE_AT + REPLAY) {
             printf("FAIL FRAMES must be more than %d\n", SAVE_AT + REPLAY);
             return 1;
         }
-        frames = (unsigned)atoi(argv[3]);
+        frames = (unsigned)atoi(argv[2]);
     }
-    printf("variant %s: %s\n", variantZ ? "Z" : "I",
-           variantZ ? "rotation keys of all zeros, loaded past the bank check" : "identity rotation keys");
     engine_default_options(&opt);
     engine = engine_create(argv[1], &opt, err, sizeof err);
     if (!engine) {
@@ -860,7 +822,7 @@ int main(int argc, char **argv) {
         run_case(c, 2);
         run_case(c, 16);
     }
-    printf("%s variant %s: every case ran as the test expects\n", failed ? "FAIL" : "ok  ", variantZ ? "Z" : "I");
+    printf("%s every case ran as the test expects\n", failed ? "FAIL" : "ok  ");
     free(withBuf);
     free(boot);
     free(saved);
