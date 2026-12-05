@@ -982,9 +982,9 @@ static int build_once(launcher *L, int adjust) {
             player_panels();
             break;
         case PAGE_SINGLE: {
-            /* CONTINUE: solo goes on at once with the file it played last. NEW GAME: solo's file select, where a
-               new game starts (and any file can be chosen). Both are the game as it is. LEVEL SELECT and CHEATS play
-               a save file alone with the online game's rules, LOAD PACK a pack. */
+            /* CONTINUE: solo goes on at once with the file it played last. NEW GAME: solo's file select with its
+               NEW GAME pressed, where the player picks the file and types the name. Both are the game as it is.
+               LEVEL SELECT and CHEATS play a save file alone with the online game's rules, LOAD PACK a pack. */
             int last = solo_last();
             G64TitlePage("SINGLEPLAYER");
             add_row(R_CONTINUE, "CONTINUE", last >= 0 && L->files[last].used ? L->files[last].name : "",
@@ -1450,8 +1450,10 @@ static void delete_pack(launcher *L, int i, const unsigned char *rom, unsigned l
         L->deleteAsk = 0;
 }
 
-/* The file that CONTINUE goes on with, for the next solo start, or -1 for the file select (NEW GAME). */
+/* The file that CONTINUE goes on with, for the next solo start, or -1 for the file select. */
 static int soloContinueSlot = -1;
+/* 1: the next solo start presses the file select's NEW GAME (G64SoloNewGame). */
+static int soloNewGame;
 
 /* The reason the last game didn't start (g64_launcher_error), shown once by the next start screen. */
 static char startError[320];
@@ -1464,7 +1466,10 @@ void g64_launcher_solo(void) {
     G64SoloModels(color_word(G64_MODEL_GLOVE), color_word(G64_MODEL_BALL));
     G64SoloStart();
     G64SoloContinue(soloContinueSlot);
+    if (soloNewGame)
+        G64SoloNewGame();
     soloContinueSlot = -1;
+    soloNewGame = 0;
 }
 
 /* After a game alone that never began: the start screen's own choices come back (the start, the pack). */
@@ -2259,12 +2264,14 @@ static int launcher_run(SDL_Window *window, const unsigned char *rom, unsigned l
                     break;
                 case R_CONTINUE:
                     soloContinueSlot = solo_last();
+                    soloNewGame = 0;
                     netplay_rooms_close();
                     G64TitleOn(0);
                     SDL_StopTextInput();
                     return 0;
                 case R_NEW_GAME:
                     soloContinueSlot = -1;
+                    soloNewGame = 1;
                     netplay_rooms_close();
                     G64TitleOn(0);
                     SDL_StopTextInput();

@@ -3443,6 +3443,12 @@ menu_again:
     port_game_init(opt.level);
 #endif
 #ifdef PORT_STUDIO
+    if (soloStart && !opt.headlessFrames && !opt.noSound) {
+        /* g64coopdx: solo's sound, as an online game's (netplay_solo_sound_begin). The game records its sound from its
+           first frame. The title menu's song starts in the frames below. The recording changes nothing in the game:
+           the table is outside the game's memory, and the game never reads it. */
+        netplay_solo_sound_begin();
+    }
     if (soloStart && opt.level < 0 && !opt.spaceDemo) {
         /* g64coopdx: playing alone from the start screen. The game runs as fast as it can, without drawing, up to
            the file select (g64solo.c): the logos and the title screen aren't seen. The intro's skip presses Start
@@ -3812,6 +3818,10 @@ menu_again:
                 fflush(stdout);
             }
             shownSlot = slot;
+            /* Solo's sound, also while the game is paused or the menu is open. */
+            netplay_solo_sound_frame(settings.muteUnfocused && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)
+                                         ? 0 : settings.volume,
+                                     settings.musicVolume, settings.effectsVolume);
         }
         if (soloStart && fromLauncher && getenv("G64_TEST_LEAVE") && windowTicks >= atol(getenv("G64_TEST_LEAVE"))) {
             /* A test: G64_TEST_LEAVE=FRAME leaves solo at that game frame, as Leave does (tests/rom/menu.py). */
@@ -3822,6 +3832,16 @@ menu_again:
         if (soloStart && fromLauncher && menu_take_leave()) {
             running = 0;
             leaveToMenu = 1;
+        }
+        if (soloStart && fromLauncher && running) {
+            /* The game started its title menu again: B on the file select, or a quit from the game's pause menu.
+               Solo had none at its start, and goes back to the start screen as Leave does (g64solo.c). */
+            extern int G64SoloBack(void);
+            if (G64SoloBack()) {
+                plog_printf("g64coopdx: solo: the game's title menu");
+                running = 0;
+                leaveToMenu = 1;
+            }
         }
         {
             /* A test: G64_TEST_HASH=N prints the hash of the game's memory at solo's game frame N (tests/rom/menu.py),

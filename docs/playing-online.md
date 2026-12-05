@@ -48,14 +48,15 @@ its name is at the top right. The game's menu theme plays.
 | Page | Bars |
 | --- | --- |
 | First page | **SINGLEPLAYER**, **MULTIPLAYER**, **LEVEL EDITOR**, **SETTINGS**, **MODS**, **EXIT**. The panel shows your name, colors, glove and ball, and **FRIENDS**: the players of your last online game |
-| SINGLEPLAYER | **CONTINUE** goes on with the file you played last, and **NEW GAME** opens the game's file select ([Solo](#solo)). **LEVEL SELECT**, **CHEATS** and **LOAD PACK** play alone with the online game's rules ([Singleplayer's tools](#singleplayers-tools)) |
+| SINGLEPLAYER | **CONTINUE** goes on with the file you played last, and **NEW GAME** starts a new game at the game's file select ([Solo](#solo)). **LEVEL SELECT**, **CHEATS** and **LOAD PACK** play alone with the online game's rules ([Singleplayer's tools](#singleplayers-tools)) |
 | MULTIPLAYER | **HOST GAME** and **JOIN GAME**. While a game waits, the panels show the room code and the players who are in |
 | LEVEL EDITOR | **CANVAS**, **EDIT LEVEL**, **EDIT PACK** and **MY LEVELS** ([The level editor](#the-level-editor)) |
 | SETTINGS | **PLAYER** (name, models, colors), **CAMERA** (sensitivity, free camera, invert Y), **ONLINE** (input delay, name tags), and **CONTROLS**, **PICTURE** and **SOUND**, which open the Esc menu's windows |
 | MODS | **NONE** and each level pack the program finds. A on **NONE** takes the choice away. A on a pack opens its page ([A pack's page](#a-packs-page)). The panel lists the packs with their levels (the chosen one has a green mark), and where the chosen bar's pack comes from: **FOLDER**, **DOWNLOADED** or **SAVED** (by the Forge) |
 
 **EXIT** closes the program. When you leave a game that the menu started, you come back to the menu: the pause
-menu's **Leave the online game**, or **Game**, **Leave** in the Esc menu during solo.
+menu's **Leave the online game**, or **Game**, **Leave** in the Esc menu during solo. In solo, B on the file select
+and **QUIT GAME** in the game's pause menu come back too.
 
 The program keeps the players of your last online game in `friends.txt` in g64coopdx's folder.
 
@@ -109,11 +110,18 @@ The start screen keeps the choices on **HOST GAME** for next time, in `options.t
 
 ### Solo
 
-**SINGLEPLAYER**, **NEW GAME** starts the vanilla game at its file select. **CONTINUE** goes on at once with the file
-you played last; its name is on the bar. It's gray until you have played a file. At the file select, the second file
-is **CHOSIS**, a complete game: every
+**SINGLEPLAYER**, **NEW GAME** starts the vanilla game at its file select, with the game's own **NEW GAME** pressed.
+The glove is on the first empty file. Pick a file and type your name, and the game starts. **CONTINUE** goes on at
+once with the file you played last; its name is on the bar. It's gray until you have played a file. At the file
+select, the second file is **CHOSIS**, a complete game: every
 level done, every garib, every crystal in the cave. It's the only file with a name of more than 3 letters. Your
 glove's and ball's models and colors from **SETTINGS**, **PLAYER** show in solo too.
+
+Solo has no title menu. B on the file select takes the glove from the files back to the bars, and B on the bars
+takes you back to the start screen. **QUIT GAME** in the game's pause menu goes back to the start screen too.
+
+Solo plays the game's music and sounds, as an online game does. They follow the master, music and effects volumes
+under Esc, **Settings**, **Audio**. There's no sound with `--no-sound`.
 
 Solo play keeps its progress. The game saves at the usual times, for example when you leave a level or copy a file.
 The save goes to its own file, `eeprom-solo.bin`, in g64coopdx's folder ([below](#how-it-works)). It isn't weemitt's
@@ -490,7 +498,7 @@ the game is too quiet.
 
 The start screen plays the game's menu theme, from your own ROM. **Menu music** (Esc, **Settings**, **Audio**, or
 **SETTINGS**, **SOUND** on the start screen) is **Original** (the default) or **Off**. The music follows the master and the music
-volume. It stops when a game or solo starts, and there's none with `--no-sound`.
+volume. It stops when a game or solo starts, and the game's own music plays there. There's none with `--no-sound`.
 
 The window holds the mouse while you play: the pointer's hidden and only its motion counts. It lets go while the
 Esc menu or your pause menu is open, and when you switch to another window. When you play alone, it also lets go on

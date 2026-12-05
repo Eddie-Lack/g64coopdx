@@ -133,6 +133,11 @@ void netplay_set_input_delay(int frames);
 /* The player's own sound volumes, in percent: the master volume, the songs and the effects (Settings). Call it each
  * window frame; only changes reach the sound player. */
 void netplay_set_volumes(int master, int music, int effects);
+/* Solo's sound, as an online game's: the reader follows solo's game as player 0. netplay_solo_sound_begin goes after
+ * solo's power-on and before the game's first frame; from there the game records its sound. netplay_solo_sound_frame
+ * goes once per window frame, with the player's volumes. netplay_end stops it. */
+void netplay_solo_sound_begin(void);
+void netplay_solo_sound_frame(int master, int music, int effects);
 int netplay_input_delay(void);
 /* The host's own choice of ball controls before it hosts (netplay_set_normal_ball). */
 int netplay_host_normal_ball(void);

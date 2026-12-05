@@ -1802,6 +1802,23 @@ void netplay_set_volumes(int master, int music, int effects) {
     soundout_volumes(master, music, effects);
 }
 
+/* Solo's sound. Solo's game runs in this program, without the engine's instances: it is the local game, and its
+   player is player 0. The start screen set the volumes behind netplay_set_volumes's back. */
+void netplay_solo_sound_begin(void) {
+    soundtable_enable(1);
+    soundVolumes[0] = soundVolumes[1] = soundVolumes[2] = -1;
+    if (!sound && soundout_open(port_rom, port_rom_size) == 0)
+        sound = g64_sound_new(soundout_backend());
+}
+
+void netplay_solo_sound_frame(int master, int music, int effects) {
+    if (!sound || active)
+        return;
+    netplay_set_volumes(master, music, effects);
+    g64_sound_update(sound, 0);
+    soundout_tick();
+}
+
 int netplay_begin(Engine *e, char *err, size_t errSize) {
     uint32_t deadline = (uint32_t)g64_session_deadline(session);
     engine = e;
@@ -3716,6 +3733,7 @@ void netplay_end(void) {
     soundout_stop_all();
     soundInstance = -1;
     soundMoved = 0;
+    soundVolumes[0] = soundVolumes[1] = soundVolumes[2] = -1;
     g64_instances_pack(-1, 0, 0);
     g64_instances_pack_script(0, 0);
     g64_instances_pack_models(0, 0, 0, 0);
