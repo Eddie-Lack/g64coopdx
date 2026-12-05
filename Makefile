@@ -611,8 +611,9 @@ crossbuild-build: headless
 crossbuild: crossbuild-build
 	python3 tests/rom/crossbuild.py
 
-# SOLO keeps its save: the online program plays alone, saves, quits and starts again, on Linux and under Wine. It
-# runs in a window under Xvfb (needs the ROM and xvfb-run).
+# SOLO keeps its save: the online program plays alone, saves, quits and starts again, on Linux and under Wine. Also
+# Singleplayer's CONTINUE and NEW GAME, the way back to the start screen, and solo's sound. It runs in a window under
+# Xvfb (needs the ROM and xvfb-run).
 solosave: client
 	$(WEEMITT) studio-windows64
 	cp weemitt/deps/SDL2-mingw/x86_64-w64-mingw32/bin/SDL2.dll weemitt/build/studio-windows64/
