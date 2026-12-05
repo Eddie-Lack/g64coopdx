@@ -7,7 +7,7 @@ WEEMITT := $(MAKE) -C weemitt -j$(JOBS)
 
 PHONY_SOUND := sound sound-build
 .PHONY: $(PHONY_SOUND)
-.PHONY: test-relay client game windows headless savestates savestates-test rollback-game-build rollback-game twoplayers-build twoplayers levelstart-build levelstart meshguards-build meshguards bankwalk-build bankwalk packbanks-build packbanks scenery-build scenery models-build models levcheck-build levcheck rombanks-build rombanks bots-build bots swaps-build swaps instances-build instances crossbuild-build crossbuild solosave startscreen regress server test test-c test-windows fuzz $(FUZZ_TARGETS) image packtool packtool-windows
+.PHONY: test-relay client game windows headless savestates savestates-test rollback-game-build rollback-game twoplayers-build twoplayers levelstart-build levelstart meshguards-build meshguards bankwalk-build bankwalk packbanks-build packbanks scenery-build scenery models-build models levcheck-build levcheck rombanks-build rombanks bots-build bots swaps-build swaps forge-build forge forgesweep cheats-build cheats mods-build mods instances-build instances crossbuild-build crossbuild solosave startscreen menu forgewindow cheatswindow regress server test test-c test-windows fuzz $(FUZZ_TARGETS) image packtool packtool-windows
 
 # The online program for Linux: weemitt/build/studio64/weemitt-studio (needs SDL2). It's weemitt's studio at 64 bits
 # with g64coopdx's online mode: --host PORT --players N, or --join HOST[:PORT] (docs/playing-online.md). Its sound comes
@@ -515,10 +515,77 @@ bots: bots-build
 	    "$$GLOVER_ROM" $$(echo $$run | tr , ' ') | tr -d '\r' >> build/tests/bots-windows.out; done
 	cmp build/tests/bots.out build/tests/bots-windows.out
 
+# The Forge's edits with the real game (tests/rom/forge.c), on Linux and under Wine; the outputs must be equal (needs
+# the ROM in GLOVER_ROM).
+FORGE_ROM_SRC := tests/rom/forge.c src/client/instances.c src/client/imsg.c src/client/cheats.c src/client/forge.c \
+                 src/client/forgelev.c src/client/canvas.c src/client/levcheck.c src/client/pack.c src/client/packrom.c $(MODELS_SRC) \
+                 $(BANKRANGES_SRC) src/client/rombanks_game.c third_party/monocypher/monocypher.c \
+                 src/rollback/engine_game.c src/rollback/rollback.c weemitt/src/port/statehash.c
+forge-build: savestates
+	@mkdir -p build/tests
+	$(CC) -m64 -std=gnu99 -O2 -g -Wall -Wextra -Werror -no-pie -o build/tests/forge $(FORGE_ROM_SRC) $(ENGINE_LINUX) \
+	    -lm -lrt -lpthread
+	$(MINGW64) -std=gnu99 -O2 -Wall -Wextra -Werror -static -Wl,--disable-dynamicbase -Wl,--disable-reloc-section \
+	    -o build/tests/forge.exe $(FORGE_ROM_SRC) $(ENGINE_WINDOWS) -lm
+
+forge: forge-build
+	build/tests/forge "$$GLOVER_ROM" > build/tests/forge.out || { cat build/tests/forge.out; exit 1; }
+	tail -1 build/tests/forge.out
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/forge.exe "$$GLOVER_ROM" | tr -d '\r' \
+	    > build/tests/forge-windows.out
+	cmp build/tests/forge.out build/tests/forge-windows.out
+
+# The host's start level and the cheats of the online game with the real game (tests/rom/cheats.c), on Linux and under
+# Wine; the outputs must be equal (needs the ROM in GLOVER_ROM).
+CHEATS_ROM_SRC := tests/rom/cheats.c src/client/instances.c src/client/imsg.c src/client/cheats.c src/client/forge.c \
+                  src/rollback/engine_game.c src/rollback/rollback.c weemitt/src/port/statehash.c
+cheats-build: savestates
+	@mkdir -p build/tests
+	$(CC) -m64 -std=gnu99 -O2 -g -Wall -Wextra -Werror -no-pie -o build/tests/cheats $(CHEATS_ROM_SRC) $(ENGINE_LINUX) \
+	    -lm -lrt -lpthread
+	$(MINGW64) -std=gnu99 -O2 -Wall -Wextra -Werror -static -Wl,--disable-dynamicbase -Wl,--disable-reloc-section \
+	    -o build/tests/cheats.exe $(CHEATS_ROM_SRC) $(ENGINE_WINDOWS) -lm
+
+cheats: cheats-build
+	build/tests/cheats "$$GLOVER_ROM" > build/tests/cheats.out || { cat build/tests/cheats.out; exit 1; }
+	tail -1 build/tests/cheats.out
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/cheats.exe "$$GLOVER_ROM" | tr -d '\r' \
+	    > build/tests/cheats-windows.out
+	cmp build/tests/cheats.out build/tests/cheats-windows.out
+
+# The game-mode packs Flood and Clones (packs/flood, packs/clones) with the real game and two players
+# (tests/rom/mods.c), on Linux and under Wine; the outputs must be equal (needs the ROM in GLOVER_ROM).
+MODS_ROM_SRC := tests/rom/mods.c src/client/instances.c src/client/imsg.c src/client/cheats.c src/client/forge.c \
+                src/rollback/engine_game.c src/rollback/rollback.c weemitt/src/port/statehash.c
+mods-build: savestates
+	@mkdir -p build/tests
+	$(CC) -m64 -std=gnu99 -O2 -g -Wall -Wextra -Werror -no-pie -o build/tests/mods $(MODS_ROM_SRC) $(ENGINE_LINUX) \
+	    -lm -lrt -lpthread
+	$(MINGW64) -std=gnu99 -O2 -Wall -Wextra -Werror -static -Wl,--disable-dynamicbase -Wl,--disable-reloc-section \
+	    -o build/tests/mods.exe $(MODS_ROM_SRC) $(ENGINE_WINDOWS) -lm
+
+mods: mods-build
+	build/tests/mods "$$GLOVER_ROM" > build/tests/mods.out || { cat build/tests/mods.out; exit 1; }
+	tail -1 build/tests/mods.out
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/mods.exe "$$GLOVER_ROM" | tr -d '\r' \
+	    > build/tests/mods-windows.out
+	cmp build/tests/mods.out build/tests/mods-windows.out
+
+# Every row of the Forge's palette in every level: added, played on, saved and played from the saved file (the sweep
+# of tests/rom/forge.c). Four runs at a time, on Linux (needs the ROM in GLOVER_ROM).
+forgesweep: forge-build
+	@for r in "0 11" "12 23" "24 35" "36 47"; do set -- $$r; \
+	    build/tests/forge "$$GLOVER_ROM" sweep $$1 $$2 > build/tests/forgesweep-$$1.out 2>&1 & done; wait
+	@cat build/tests/forgesweep-0.out build/tests/forgesweep-12.out build/tests/forgesweep-24.out \
+	    build/tests/forgesweep-36.out > build/tests/forgesweep.out
+	@grep -v "^ok  " build/tests/forgesweep.out || true
+	@test "$$(grep -c '^ok   the Forge.s palette' build/tests/forgesweep.out)" = 4
+	@echo "ok   the Forge's palette in every level: $$(grep -c '^ok  ' build/tests/forgesweep.out) checks"
+
 # Players moving between instances of the real game (tests/rom/instances.c), on Linux and under Wine; the outputs must
 # be equal (needs the ROM in GLOVER_ROM).
-INSTANCES_SRC := tests/rom/instances.c src/client/instances.c src/client/imsg.c src/client/freecam.c src/rollback/engine_game.c \
-                 src/rollback/rollback.c src/client/levcheck.c src/client/pack.c src/client/packrom.c $(MODELS_SRC) \
+INSTANCES_SRC := tests/rom/instances.c src/client/instances.c src/client/imsg.c src/client/cheats.c src/client/forge.c src/client/freecam.c src/rollback/engine_game.c \
+                 src/rollback/rollback.c src/client/levcheck.c src/client/canvas.c src/client/pack.c src/client/packrom.c $(MODELS_SRC) \
                  $(BANKRANGES_SRC) src/client/rombanks_game.c third_party/monocypher/monocypher.c \
                  weemitt/src/port/statehash.c
 instances-build: savestates
@@ -558,6 +625,22 @@ solosave: client
 # xdotool). Linux only.
 startscreen: client server
 	python3 tests/rom/startscreen.py --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby
+
+# The start screen's menu under Xvfb, through a lobby on this machine: every page with a picture, solo and a hosted
+# game left back to the menu, EXIT, and ten rounds of host, solo and join with equal hashes and no growth in memory
+# (needs the ROM and xdotool). Linux only. MENU_SHOTS=DIR keeps the pictures.
+menu: client server
+	python3 tests/rom/menu.py --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby $(if $(MENU_SHOTS),--shots $(MENU_SHOTS))
+
+# The Forge's edit mode in the window: a player alone with the keyboard and mouse and with a two-stick pad, then a
+# host and a joiner through a local lobby; Linux, under Xvfb (needs the ROM and xdotool).
+forgewindow: client server
+	python3 tests/rom/forge_window.py --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby
+
+# The start level and the Cheats window in the window: a host and a joiner through a local lobby, with the start
+# screen's keys and the mouse; Linux, under Xvfb (needs the ROM and xdotool).
+cheatswindow: client server
+	python3 tests/rom/cheats_window.py --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby
 
 # The game's logic against g64coopdx's baseline (needs the ROM). The first run records the baseline from the commit
 # that BASELINE_REF in weemitt/tools/regress.py names.
@@ -602,6 +685,70 @@ build/tests/freecam_test: tests/net/freecam_test.c src/client/freecam.c src/clie
 build/tests/freecam_test.exe: tests/net/freecam_test.c src/client/freecam.c src/client/freecam.h
 	@mkdir -p build/tests
 	$(MINGW64) $(CFLAGS_TEST) -static -o $@ tests/net/freecam_test.c src/client/freecam.c -lm
+
+# The Forge's messages, host side and history, and its edit camera, without the game (tests/net/forge_test.c,
+# tests/net/editcam_test.c).
+build/tests/forge_test: tests/net/forge_test.c src/client/forge.c src/client/forge.h
+	@mkdir -p build/tests
+	$(CC) $(CFLAGS_TEST) $(SANITIZE) -o $@ tests/net/forge_test.c src/client/forge.c -lm
+
+build/tests/forge_test.exe: tests/net/forge_test.c src/client/forge.c src/client/forge.h
+	@mkdir -p build/tests
+	$(MINGW64) $(CFLAGS_TEST) -static -o $@ tests/net/forge_test.c src/client/forge.c -lm
+
+# The Forge's level writer, without the game (tests/net/forgelev_test.c).
+FORGELEV_SRC := src/client/forgelev.c src/client/canvas.c src/client/levcheck.c
+build/tests/forgelev_test: tests/net/forgelev_test.c $(FORGELEV_SRC) src/client/forgelev.h src/client/forgegame.h
+	@mkdir -p build/tests
+	$(CC) $(CFLAGS_TEST) $(SANITIZE) -o $@ tests/net/forgelev_test.c $(FORGELEV_SRC) -lm
+
+build/tests/forgelev_test.exe: tests/net/forgelev_test.c $(FORGELEV_SRC) src/client/forgelev.h src/client/forgegame.h
+	@mkdir -p build/tests
+	$(MINGW64) $(CFLAGS_TEST) -static -o $@ tests/net/forgelev_test.c $(FORGELEV_SRC) -lm
+
+build/tests/forgelev_fuzz: tests/fuzz/forgelev_fuzz.c $(FORGELEV_SRC) src/client/forgelev.h src/client/forgegame.h
+	@mkdir -p build/tests
+	clang -std=gnu99 -O1 -g -fsanitize=fuzzer,address,undefined -o $@ tests/fuzz/forgelev_fuzz.c $(FORGELEV_SRC) -lm
+
+build/tests/editcam_test: tests/net/editcam_test.c src/client/editcam.c src/client/editcam.h
+	@mkdir -p build/tests
+	$(CC) $(CFLAGS_TEST) $(SANITIZE) -o $@ tests/net/editcam_test.c src/client/editcam.c -lm
+
+build/tests/editcam_test.exe: tests/net/editcam_test.c src/client/editcam.c src/client/editcam.h
+	@mkdir -p build/tests
+	$(MINGW64) $(CFLAGS_TEST) -static -o $@ tests/net/editcam_test.c src/client/editcam.c -lm
+
+# Solo's save files read and written from outside the game (src/client/soloslots.c), without the game.
+build/tests/soloslots_test: tests/net/soloslots_test.c src/client/soloslots.c src/client/soloslots.h
+	@mkdir -p build/tests
+	$(CC) $(CFLAGS_TEST) $(SANITIZE) -o $@ tests/net/soloslots_test.c src/client/soloslots.c
+
+build/tests/soloslots_test.exe: tests/net/soloslots_test.c src/client/soloslots.c src/client/soloslots.h
+	@mkdir -p build/tests
+	$(MINGW64) $(CFLAGS_TEST) -static -o $@ tests/net/soloslots_test.c src/client/soloslots.c
+
+# The removal of a pack the player owns (src/client/packdir.c), without the game.
+build/tests/packdir_test: tests/net/packdir_test.c src/client/packdir.c src/client/packdir.h weemitt/src/port/u8file.h
+	@mkdir -p build/tests
+	$(CC) $(CFLAGS_TEST) $(SANITIZE) -o $@ tests/net/packdir_test.c src/client/packdir.c
+
+build/tests/packdir_test.exe: tests/net/packdir_test.c src/client/packdir.c src/client/packdir.h weemitt/src/port/u8file.h
+	@mkdir -p build/tests
+	$(MINGW64) $(CFLAGS_TEST) -static -o $@ tests/net/packdir_test.c src/client/packdir.c
+
+# Solo's save file read and written from outside the game (src/client/soloslots.c): the fuzz target.
+build/tests/soloslots_fuzz: tests/fuzz/soloslots_fuzz.c src/client/soloslots.c src/client/soloslots.h
+	@mkdir -p build/tests
+	clang -std=gnu99 -O1 -g -fsanitize=fuzzer,address,undefined -o $@ tests/fuzz/soloslots_fuzz.c src/client/soloslots.c
+
+# The cheats' messages and events (src/client/cheats.c): the fuzz target. It needs no game.
+build/tests/cheats_fuzz: tests/fuzz/cheats_fuzz.c src/client/cheats.c src/client/cheats.h
+	@mkdir -p build/tests
+	clang -std=gnu99 -O1 -g -fsanitize=fuzzer,address,undefined -o $@ tests/fuzz/cheats_fuzz.c src/client/cheats.c
+
+build/tests/forge_fuzz: tests/fuzz/forge_fuzz.c src/client/forge.c src/client/forge.h
+	@mkdir -p build/tests
+	clang -std=gnu99 -O1 -g -fsanitize=fuzzer,address,undefined -o $@ tests/fuzz/forge_fuzz.c src/client/forge.c
 
 # The sound reader against the sound table, without the game (tests/net/sound_test.c).
 build/tests/sound_test: tests/net/sound_test.c src/client/sound.c src/client/sound.h weemitt/src/port/soundtable.c \
@@ -738,7 +885,7 @@ build/tests/relay_test: tests/net/relay_test.c $(SESSION_SRC) src/session/sessio
 	@mkdir -p build/tests
 	$(CC) $(CFLAGS_TEST) -std=gnu99 $(SANITIZE) -o $@ tests/net/relay_test.c $(SESSION_SRC) $(NET_SRC) $(ROLLBACK_SRC)
 
-build/tests/instances_fuzz: tests/fuzz/instances_fuzz.c src/client/imsg.c src/client/imsg.h $(ROLLBACK_SRC)
+build/tests/instances_fuzz: tests/fuzz/instances_fuzz.c src/client/imsg.c src/client/imsg.h src/client/cheats.h $(ROLLBACK_SRC)
 	@mkdir -p build/tests
 	clang -std=gnu99 -O1 -g -fsanitize=fuzzer,address,undefined -o $@ tests/fuzz/instances_fuzz.c src/client/imsg.c \
 	    $(ROLLBACK_SRC)
@@ -778,7 +925,8 @@ build/tests/rollback_fuzz: tests/fuzz/rollback_fuzz.c $(ROLLBACK_DEPS)
 # host to a joiner, the level file check, the bank check and the scripts' sandbox.
 test-c: build/tests/loopback build/tests/udp_test build/tests/session_test build/tests/sound_test build/tests/seal_test \
         build/tests/pack_test build/tests/lua_test build/g64pack build/tests/levcheck_test build/tests/bankcheck_test \
-        build/tests/packsend_test build/tests/mouselook_test build/tests/freecam_test
+        build/tests/packsend_test build/tests/mouselook_test build/tests/freecam_test build/tests/forge_test \
+        build/tests/editcam_test build/tests/forgelev_test build/tests/soloslots_test build/tests/packdir_test
 	@mkdir -p build/tests/pack-linux
 	build/tests/pack_test build/tests/pack-linux tests/fixtures/cube.models.bin > build/tests/pack_test.out || { cat build/tests/pack_test.out; exit 1; }
 	tail -1 build/tests/pack_test.out
@@ -796,6 +944,11 @@ test-c: build/tests/loopback build/tests/udp_test build/tests/session_test build
 	tail -1 build/tests/packtool.out
 	build/tests/sound_test > build/tests/sound_test.out || { cat build/tests/sound_test.out; exit 1; }
 	tail -1 build/tests/sound_test.out
+	build/tests/soloslots_test > build/tests/soloslots_test.out || { cat build/tests/soloslots_test.out; exit 1; }
+	tail -1 build/tests/soloslots_test.out
+	rm -rf build/tests/packdir-linux
+	build/tests/packdir_test build/tests/packdir-linux > build/tests/packdir_test.out || { cat build/tests/packdir_test.out; exit 1; }
+	tail -1 build/tests/packdir_test.out
 	build/tests/loopback > build/tests/loopback.out || { cat build/tests/loopback.out; exit 1; }
 	tail -2 build/tests/loopback.out
 	build/tests/udp_test > build/tests/udp_test.out || { cat build/tests/udp_test.out; exit 1; }
@@ -809,13 +962,20 @@ test-c: build/tests/loopback build/tests/udp_test build/tests/session_test build
 	tail -1 build/tests/mouselook_test.out
 	build/tests/freecam_test > build/tests/freecam_test.out || { cat build/tests/freecam_test.out; exit 1; }
 	tail -1 build/tests/freecam_test.out
+	build/tests/forge_test > build/tests/forge_test.out || { cat build/tests/forge_test.out; exit 1; }
+	tail -1 build/tests/forge_test.out
+	build/tests/editcam_test > build/tests/editcam_test.out || { cat build/tests/editcam_test.out; exit 1; }
+	tail -1 build/tests/editcam_test.out
+	build/tests/forgelev_test > build/tests/forgelev_test.out || { cat build/tests/forgelev_test.out; exit 1; }
+	tail -1 build/tests/forgelev_test.out
 
 # The same tests, except the sound reader's, as a Windows program under Wine. Its offline hash must equal the Linux
 # program's.
 test-windows: build/tests/loopback.exe build/tests/udp_test.exe build/tests/session_test.exe \
               build/tests/seal_test.exe build/tests/pack_test.exe build/tests/lua_test.exe build/g64pack.exe \
               build/tests/levcheck_test.exe build/tests/bankcheck_test.exe build/tests/packsend_test.exe \
-              build/tests/mouselook_test.exe build/tests/freecam_test.exe test-c
+              build/tests/mouselook_test.exe build/tests/freecam_test.exe build/tests/forge_test.exe \
+              build/tests/editcam_test.exe build/tests/forgelev_test.exe build/tests/soloslots_test.exe build/tests/packdir_test.exe test-c
 	@mkdir -p build/tests/pack-windows
 	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/mouselook_test.exe | tr -d '\r' \
 	    > build/tests/mouselook_test-windows.out
@@ -825,6 +985,23 @@ test-windows: build/tests/loopback.exe build/tests/udp_test.exe build/tests/sess
 	    > build/tests/freecam_test-windows.out
 	tail -1 build/tests/freecam_test-windows.out
 	cmp build/tests/freecam_test.out build/tests/freecam_test-windows.out
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/forge_test.exe | tr -d '\r' \
+	    > build/tests/forge_test-windows.out
+	tail -1 build/tests/forge_test-windows.out
+	cmp build/tests/forge_test.out build/tests/forge_test-windows.out
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/editcam_test.exe | tr -d '\r' \
+	    > build/tests/editcam_test-windows.out
+	tail -1 build/tests/editcam_test-windows.out
+	cmp build/tests/editcam_test.out build/tests/editcam_test-windows.out
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/soloslots_test.exe | tr -d '\r' \
+	    > build/tests/soloslots_test-windows.out
+	tail -1 build/tests/soloslots_test-windows.out
+	cmp build/tests/soloslots_test.out build/tests/soloslots_test-windows.out
+	rm -rf build/tests/packdir-windows
+	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/packdir_test.exe build/tests/packdir-windows | tr -d '\r' \
+	    > build/tests/packdir_test-windows.out
+	tail -1 build/tests/packdir_test-windows.out
+	cmp build/tests/packdir_test.out build/tests/packdir_test-windows.out
 	WINEDEBUG=-all WINEPREFIX=$(WINEPREFIX64) $(WINE64) build/tests/packsend_test.exe tests/fixtures/cube.models.bin \
 	    | tr -d '\r' > build/tests/packsend_test-windows.out
 	tail -1 build/tests/packsend_test-windows.out
@@ -869,8 +1046,8 @@ test-windows: build/tests/loopback.exe build/tests/udp_test.exe build/tests/sess
 
 # The message parsers under libFuzzer for FUZZ_TIME seconds each (needs clang). Each parser is its own target, and
 # make -j runs several at once. CI uses -j4.
-FUZZ_TARGETS := fuzz-bankcheck fuzz-fla2 fuzz-levcheck fuzz-lua fuzz-pack fuzz-instances fuzz-relay fuzz-relay-go fuzz-rollback \
-    fuzz-session
+FUZZ_TARGETS := fuzz-bankcheck fuzz-cheats fuzz-fla2 fuzz-forge fuzz-forgelev fuzz-levcheck fuzz-lua fuzz-pack fuzz-instances fuzz-relay fuzz-relay-go fuzz-rollback \
+    fuzz-session fuzz-soloslots
 fuzz: $(FUZZ_TARGETS)
 
 # The corpus starts with the cube, Glovebox's real output (tests/fixtures/README.md). It holds no game data.
@@ -878,9 +1055,20 @@ fuzz-bankcheck: build/tests/bankcheck_fuzz
 	@mkdir -p build/fuzz-corpus-bankcheck
 	cp tests/fixtures/cube.models.bin build/fuzz-corpus-bankcheck/cube
 	build/tests/bankcheck_fuzz -max_total_time=$(FUZZ_TIME) -max_len=4000 build/fuzz-corpus-bankcheck
+fuzz-cheats: build/tests/cheats_fuzz
+	@mkdir -p build/fuzz-corpus-cheats
+	build/tests/cheats_fuzz -max_total_time=$(FUZZ_TIME) -max_len=64 build/fuzz-corpus-cheats
 fuzz-fla2: build/tests/fla2_fuzz
 	@mkdir -p build/fuzz-corpus-fla2
 	build/tests/fla2_fuzz -max_total_time=$(FUZZ_TIME) -max_len=4000 build/fuzz-corpus-fla2
+fuzz-forge: build/tests/forge_fuzz
+	@mkdir -p build/fuzz-corpus-forge
+	build/tests/forge_fuzz -max_total_time=$(FUZZ_TIME) -max_len=600 build/fuzz-corpus-forge
+# The corpus starts with the test's made-up level, without objects and with one moved garib. It holds no game data.
+fuzz-forgelev: build/tests/forgelev_fuzz build/tests/forgelev_test
+	@mkdir -p build/fuzz-corpus-forgelev
+	build/tests/forgelev_test build/fuzz-corpus-forgelev/seed
+	build/tests/forgelev_fuzz -max_total_time=$(FUZZ_TIME) -max_len=3000 build/fuzz-corpus-forgelev
 fuzz-levcheck: build/tests/levcheck_fuzz
 	@mkdir -p build/fuzz-corpus-levcheck
 	build/tests/levcheck_fuzz -max_total_time=$(FUZZ_TIME) -max_len=2000 build/fuzz-corpus-levcheck
@@ -907,6 +1095,9 @@ fuzz-relay-go:
 fuzz-rollback: build/tests/rollback_fuzz
 	@mkdir -p build/fuzz-corpus
 	build/tests/rollback_fuzz -max_total_time=$(FUZZ_TIME) -max_len=600 build/fuzz-corpus
+fuzz-soloslots: build/tests/soloslots_fuzz
+	@mkdir -p build/fuzz-corpus-soloslots
+	build/tests/soloslots_fuzz -max_total_time=$(FUZZ_TIME) -max_len=600 build/fuzz-corpus-soloslots
 fuzz-session: build/tests/session_fuzz
 	@mkdir -p build/fuzz-corpus-session
 	build/tests/session_fuzz -max_total_time=$(FUZZ_TIME) -max_len=1201 build/fuzz-corpus-session

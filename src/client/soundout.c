@@ -251,6 +251,14 @@ void soundout_menu_music(int mode) {
         f_sound(game, c, 2, NULL);
 }
 
+void soundout_stop_all(void) {
+    GloverSoundCmd stop;
+    memset(&stop, 0, sizeof stop);
+    stop.op = GLOVER_SOUND_STOP_ALL;
+    stop.a = 3;
+    run(&stop, NULL);
+}
+
 void soundout_volumes(int master, int music, int effects) {
     GloverSoundCmd c;
     SDL_AtomicSet(&volume, master < 0 ? 0 : master > 100 ? 100 : master);

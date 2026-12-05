@@ -20,6 +20,8 @@ void g64_pause_draw(SDL_Window *window);
 /* The game's own title screen behind the start screen (platform.c): runs its frames for the time that has passed
    and draws the newest one into the window. */
 void g64_title_frame(SDL_Window *window);
+/* The level that the start screen shows behind its page (platform.c), or -1 for the title's own scene. */
+void g64_backdrop(int level);
 /* The controller's d-pad (or stick), A (or Start) and B as the game reads them: the G64_PAD bits that are held. */
 int g64_title_pad(void);
 #define G64_PAD_UP 1
@@ -33,6 +35,11 @@ int g64_title_pad(void);
    at once, and the save's second file as a complete game (G64SoloStart). Call it after the state from before the
    start screen is back (g64_title_end). */
 void g64_launcher_solo(void);
+/* The reason a game from the start screen didn't start. The next start screen shows it on its first page. */
+void g64_launcher_error(const char *text);
+/* The save file that solo or a Singleplayer tool plays now (0 to 5): it is kept in solo-last.txt in the program's
+   folder, and CONTINUE goes on with it. */
+void g64_solo_file_played(int slot);
 /* The mouse's camera sensitivity (mouselook.h), kept in settings.ini with the other settings (platform.c). The new
    value is kept in range and saved at once. */
 int port_mouse_sensitivity(void);

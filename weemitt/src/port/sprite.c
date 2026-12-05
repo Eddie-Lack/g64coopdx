@@ -10,6 +10,8 @@ PORT_C_BEGIN
 #define SP_BLEND_ATTRS (SP_TRANSPARENT | SP_CUTOUT)
 
 static s32 currentAttrs;
+/* g64coopdx: 1 while one text draws in its prim color alone, in its letters' shape (text.c). */
+s32 g64SpriteFlat;
 
 void spInit(Gfx **glistp) {
     Gfx *g = *glistp;
@@ -87,7 +89,12 @@ Gfx *spDraw(Sprite *sp) {
     }
     gDPPipeSync(g++);
     gDPSetTextureFilter(g++, (sx == 1.0f && sy == 1.0f) ? G_TF_POINT : G_TF_BILERP);
-    gDPSetCombineMode(g++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    if (g64SpriteFlat) {
+        gDPSetCombineLERP(g++, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE,
+                          0);
+    } else {
+        gDPSetCombineMode(g++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    }
     gDPSetPrimColor(g++, 0, 0, sp->red, sp->green, sp->blue, sp->alpha);
     if ((sp->attr & SP_BLEND_ATTRS) != currentAttrs) {
         currentAttrs = sp->attr & SP_BLEND_ATTRS;

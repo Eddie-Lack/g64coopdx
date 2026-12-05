@@ -446,37 +446,64 @@ void gfx_interp_record(const GfxTask *tasks, int count, int cut) {
     }
 }
 
-void gfx_draw_frame(const GfxTask *tasks, int count, int drawableW, int drawableH) {
-    Layout lay;
-    int w;
-    int h;
-    int i;
+/* The frame in parts (gfx_draw_frame_begin): its layout and size, and whether a part has begun it. */
+static Layout partLay;
+static int partW, partH, partOn;
+static uint64_t partT0;
 
+void gfx_draw_frame_begin(int drawableW, int drawableH) {
+    partOn = 0;
     if (!F.ready || drawableW <= 0 || drawableH <= 0) {
         return;
     }
-    make_layout(&lay, drawableW, drawableH);
-    target_size(&lay, &w, &h);
+    make_layout(&partLay, drawableW, drawableH);
+    target_size(&partLay, &partW, &partH);
     F.drawW = drawableW;
     F.drawH = drawableH;
     /* Where the N64's 4:3 screen lies in the window, for the Developer overlays. With Hor+ it is the middle part of
        the widened frame. */
-    gfxScene.frameW = (float)lay.dw / lay.wide / drawableW;
-    gfxScene.frameX = (lay.dx + (lay.dw - lay.dw / lay.wide) / 2.0f) / drawableW;
-    gfxScene.frameY = (float)lay.dy / drawableH;
-    gfxScene.frameH = (float)lay.dh / drawableH;
-    if (count > 0 && ensure_targets(w, h)) {
-        uint64_t t0 = gfx_ticks();
+    gfxScene.frameW = (float)partLay.dw / partLay.wide / drawableW;
+    gfxScene.frameX = (partLay.dx + (partLay.dw - partLay.dw / partLay.wide) / 2.0f) / drawableW;
+    gfxScene.frameY = (float)partLay.dy / drawableH;
+    gfxScene.frameH = (float)partLay.dh / drawableH;
+}
+
+void gfx_draw_frame_part(const GfxTask *tasks, int count) {
+    int i;
+
+    if (!F.ready || count <= 0 || F.drawW <= 0 || !ensure_targets(partW, partH)) {
+        return;
+    }
+    /* Each part reads the game's memory as it is now: textures at the same address are checked again. */
+    gfx_mem_next_frame();
+    if (!partOn) {
+        partT0 = gfx_ticks();
+        gfx_dl_set_wide(partLay.wide);
+        gfx_render_begin(partW, partH, partLay.wide);
+        gfx_interp_begin_draw();
+        partOn = 1;
+    }
+    gfx_dl_begin_frame();
+    for (i = 0; i < count; i++) {
+        gfx_dl_run_task(tasks[i].addr, tasks[i].sprite2d);
+    }
+}
+
+void gfx_draw_frame_end(void) {
+    Layout lay = partLay;
+    int w = partW;
+    int h = partH;
+    int drawableW = F.drawW;
+    int drawableH = F.drawH;
+
+    if (!F.ready || drawableW <= 0 || drawableH <= 0) {
+        return;
+    }
+    if (partOn) {
+        uint64_t t0 = partT0;
         uint64_t t1;
 
-        gfx_mem_next_frame();
-        gfx_dl_set_wide(lay.wide);
-        gfx_render_begin(w, h, lay.wide);
-        gfx_interp_begin_draw();
-        gfx_dl_begin_frame();
-        for (i = 0; i < count; i++) {
-            gfx_dl_run_task(tasks[i].addr, tasks[i].sprite2d);
-        }
+        partOn = 0;
         gfx_interp_end_draw();
         t1 = gfx_ticks();
         glBindFramebuffer(GL_FRAMEBUFFER, F.fbo);
@@ -517,6 +544,12 @@ void gfx_draw_frame(const GfxTask *tasks, int count, int drawableW, int drawable
         glClear(GL_COLOR_BUFFER_BIT);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     }
+}
+
+void gfx_draw_frame(const GfxTask *tasks, int count, int drawableW, int drawableH) {
+    gfx_draw_frame_begin(drawableW, drawableH);
+    gfx_draw_frame_part(tasks, count);
+    gfx_draw_frame_end();
 }
 
 /* Reads w x h pixels of the bound read framebuffer as RGBA rows from the top. */

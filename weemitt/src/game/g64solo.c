@@ -18,10 +18,15 @@ PORT_C_BEGIN
 extern SaveSlot blankSlot;
 extern s32 curSoundFXVol;
 extern s32 curSoundMUSVol;
+extern s16 currentSaveSlot;
 
 static s32 soloSave;
 static s32 soloSkip;
 static s32 soloArrived;
+/* The file that Singleplayer's CONTINUE goes on with, or -1 (G64SoloContinue). */
+static s32 soloContinue = -1;
+/* CONTINUE's presses: 0 before the first, 1 between them, with the ticks since the first. */
+static s32 continueStep, continueTicks;
 
 #define CHOSIS_SLOT 1
 /* Five bits a world for the six worlds: three levels, the boss and the bonus level. */
@@ -30,6 +35,67 @@ static s32 soloArrived;
 void G64SoloStart(void) {
     soloSave = 1;
     soloSkip = 1;
+    soloContinue = -1;
+}
+
+/* Singleplayer's CONTINUE: solo goes on with file slot at once. The file select comes up, and as soon as it takes
+   input it picks the file as the player would with its first row and A (G64SoloContinueNow). */
+void G64SoloContinue(s32 slot) {
+    soloContinue = slot >= 0 && slot < 6 ? slot : -1;
+    continueStep = 0;
+}
+
+/* SlotSelRun, in a tick of its own step, before it reads the player's press: what CONTINUE presses now. First A on
+   the file select's first row (spot is the chosen row, 1 for CONTINUE): G64_SOLO_PRESS. The game then chooses among
+   the files. A few frames later the file and A: its number. An empty file is not picked: the file select then stays
+   for the player. -1 for nothing. */
+#define CONTINUE_WAIT 10
+
+s32 G64SoloContinueNow(s32 spot) {
+    s32 slot = soloContinue;
+    extern s32 inputOK;
+    extern s32 fadeDone;
+    if (slot < 0 || !soloSave || !inputOK || !fadeDone) {
+        return -1;
+    }
+    if (saveSlot[slot].name[0] == 13) {
+        soloContinue = -1;
+        return -1;
+    }
+    if (continueStep == 0) {
+        if (spot != 1) {
+            soloContinue = -1;
+            return -1;
+        }
+        continueStep = 1;
+        continueTicks = 0;
+        return G64_SOLO_PRESS;
+    }
+    if (spot != 0 || ++continueTicks < CONTINUE_WAIT) {
+        return -1;
+    }
+    continueStep = 0;
+    soloContinue = -1;
+    return slot;
+}
+
+/* The file that solo plays now, 0 to 5, or -1 outside a game (the file select, the title, the demo). The program
+   keeps it as the file that CONTINUE goes on with. */
+s32 G64SoloSlot(void) {
+    s32 GameBeingPlayed(void);
+    if (!soloSave || currentSaveSlot < 0 || currentSaveSlot > 5 || !GameBeingPlayed()) {
+        return -1;
+    }
+    return currentSaveSlot;
+}
+
+/* The game's cartridge id: the first 4 bytes of a save file that the game takes as its own (EepromValid). */
+void G64SoloCartId(char out[4]) {
+    extern PTR32(char) cartID;
+    s32 i;
+    for (i = 0; i < 4; i++) {
+        out[i] = cartID[i];
+    }
 }
 
 void G64SoloModels(unsigned glove, unsigned ball) {

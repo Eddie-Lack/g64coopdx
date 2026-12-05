@@ -38,7 +38,7 @@ char cfgPath[512];
 struct Windows {
     bool graphics, audio, controls, enhancements, cheats, developer, log, studioLevel;
     /* g64coopdx: the online game's player list and chat, and the player's own choices. */
-    bool players, chat, player;
+    bool players, chat, player, onlineCheats;
 } win;
 
 /* Rebinding: which input and key slot wait for a key press (-1: none). */
@@ -68,13 +68,58 @@ void save_settings() {
 bool quickChat, quickFocused, skipText;
 /* g64coopdx: Leave was clicked once in the Online game menu: it asks once more. */
 bool leaveAsked;
+/* g64coopdx: the menu offers Leave while solo runs, and the player chose it (menu_take_leave). */
+bool soloOffer, soloLeave;
 /* g64coopdx: the Chat window was on show in the last frame of the open menu. */
 bool chatWasOpen;
+
+/* The keys that were down when a line of text let go of the keyboard, up to HELD_KEYS of them: the Enter that sent
+   a chat line, the Escape that closed it. Each gives the game nothing until it is let go (menu_takes_keys): Enter is
+   Start by default, and would open the pause menu. */
+#define HELD_KEYS 16
+static int heldKeys[HELD_KEYS];
+static int heldCount;
+
+static void hold_back_keys() {
+    int n = 0;
+    const Uint8 *k = SDL_GetKeyboardState(&n);
+    heldCount = 0;
+    for (int sc = 0; sc < n && heldCount < HELD_KEYS; sc++) {
+        if (k[sc]) {
+            heldKeys[heldCount++] = sc;
+        }
+    }
+}
+
+/* True while one of those keys is still down. A key that was let go is forgotten. */
+static bool keys_held_back() {
+    int n = 0, kept = 0;
+    const Uint8 *k = SDL_GetKeyboardState(&n);
+    for (int i = 0; i < heldCount; i++) {
+        if (heldKeys[i] < n && k[heldKeys[i]]) {
+            heldKeys[kept++] = heldKeys[i];
+        }
+    }
+    heldCount = kept;
+    return kept > 0;
+}
 
 void set_open(bool open) {
     /* A test: G64_TEST_MENU_LOG=1 says in the log when the menu opens and closes (tests/rom/startscreen.py). */
     if (open != menuOpen && getenv("G64_TEST_MENU_LOG")) {
         plog_printf("menu test: the menu is %s", open ? "open" : "closed");
+    }
+    if (!open && menuOpen) {
+        /* A menu that closes while a text line has the keyboard: the keys that are down stay away from the game. */
+        if (menu_takes_keys()) {
+            hold_back_keys();
+        }
+        /* The closed menu gets no key events: the keys that are down now would stay down for it, and a line that
+           opens later would take the Enter that is long let go as held. Every key counts as let go. */
+        if (ImGui::GetCurrentContext() != NULL) {
+            ImGui::GetIO().ClearEventsQueue();
+            ImGui::GetIO().ClearInputKeys();
+        }
     }
     menuOpen = open;
     if (!open) {
@@ -1323,6 +1368,205 @@ static void players_window() {
     ImGui::End();
 }
 
+/* g64coopdx: the online game's cheats (src/client/netplay.h, docs/playing-online.md, "Cheats"). Labels only. Each
+   click asks the host, who puts the change into the games on a confirmed frame. The boxes show the game's state: a
+   change shows once it has happened. A player who may not use cheats sees the window with everything disabled. */
+static int cheatTarget = -1, cheatLevel;
+
+/* A test: G64_TEST_CHEATS=FRAME opens the Cheats window at that drawn frame of an online game, and the log says
+   where each of its controls is, when it has moved (tests/rom/cheats_window.py). */
+static int cheatMarks = -1;
+static void cheat_mark(const char *what) {
+    static struct {
+        char name[40];
+        int x, y;
+    } seen[128];
+    static int count;
+    int i;
+    if (cheatMarks <= 0) {
+        return;
+    }
+    int x = (int)((ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f);
+    /* A box's label can be wide: the mark is on the box at its left. */
+    x = (int)ImGui::GetItemRectMin().x + 9 < x ? (int)ImGui::GetItemRectMin().x + 9 : x;
+    int y = (int)((ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+    for (i = 0; i < count && strcmp(seen[i].name, what) != 0; i++) {
+    }
+    if (i == count) {
+        if (count == 128) {
+            return;
+        }
+        snprintf(seen[count++].name, sizeof seen[0].name, "%s", what);
+        seen[i].x = seen[i].y = -100;
+    }
+    if (abs(seen[i].x - x) > 1 || abs(seen[i].y - y) > 1) {
+        seen[i].x = x;
+        seen[i].y = y;
+        plog_printf("g64coopdx: cheats: [%s] at %d %d", what, x, y);
+    }
+}
+
+static void online_cheats_window() {
+    const netplay_cheat_view *v = netplay_cheats();
+    char text[48];
+    if (!ImGui::Begin("Cheats##online", &win.onlineCheats, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        return;
+    }
+    if (cheatTarget >= netplay_players() || (cheatTarget >= 0 && !netplay_player_present(cheatTarget))) {
+        cheatTarget = -1;
+    }
+    /* The host's switch. The others see it as it is. */
+    ImGui::BeginDisabled(!v->host);
+    bool open = v->open != 0;
+    if (ImGui::Checkbox("Cheats for everyone", &open)) {
+        netplay_cheat_open(open);
+    }
+    cheat_mark("everyone");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!v->allowed);
+    /* The session's cheats, by the names of weemitt's own Cheats window. */
+    bool health = (v->held & (1u << 6)) != 0;
+    if (ImGui::Checkbox("Infinite health", &health)) {
+        netplay_cheat_set(6, health, -1);
+    }
+    cheat_mark("health");
+    bool unlock = (v->held & (3u << 24)) == (3u << 24);
+    if (ImGui::Checkbox("Unlock all levels", &unlock)) {
+        netplay_cheat_set(24, unlock, -1);
+        netplay_cheat_set(25, unlock, -1);
+    }
+    cheat_mark("unlock");
+
+    ImGui::SeparatorText("Player");
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::BeginCombo("##player", cheatTarget < 0 ? "Everyone" : netplay_display_name(cheatTarget))) {
+        if (ImGui::Selectable("Everyone", cheatTarget < 0)) {
+            cheatTarget = -1;
+        }
+        cheat_mark("player everyone");
+        for (int p = 0; p < netplay_players(); p++) {
+            if (!netplay_player_present(p)) {
+                continue;
+            }
+            ImGui::PushID(p);
+            if (ImGui::Selectable(netplay_display_name(p), cheatTarget == p)) {
+                cheatTarget = p;
+            }
+            snprintf(text, sizeof text, "player %d", p + 1);
+            cheat_mark(text);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    cheat_mark("player");
+    if (ImGui::Button("Refill health")) {
+        netplay_cheat_health(cheatTarget);
+    }
+    cheat_mark("refill");
+    ImGui::SameLine();
+    if (ImGui::Button("Back to checkpoint")) {
+        netplay_cheat_checkpoint(cheatTarget);
+    }
+    cheat_mark("checkpoint");
+
+    ImGui::SeparatorText("Level");
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::BeginCombo("##level", netplay_level_name(cheatLevel), ImGuiComboFlags_HeightLarge)) {
+        for (int i = 0; i < NETPLAY_HOST_LEVELS; i++) {
+            if (ImGui::Selectable(netplay_level_name(i), cheatLevel == i)) {
+                cheatLevel = i;
+            }
+            snprintf(text, sizeof text, "level %d", i);
+            cheat_mark(text);
+        }
+        ImGui::EndCombo();
+    }
+    cheat_mark("level");
+    ImGui::SameLine();
+    if (ImGui::Button("Go")) {
+        netplay_cheat_send(cheatTarget, cheatLevel);
+    }
+    cheat_mark("go");
+    if (ImGui::Button("To my level")) {
+        int mine = netplay_player_level(netplay_me());
+        if (mine >= 0 && mine < NETPLAY_HOST_LEVELS) {
+            netplay_cheat_send(cheatTarget, mine);
+        }
+    }
+    cheat_mark("mine");
+    ImGui::SameLine();
+    if (ImGui::Button("To the hub")) {
+        netplay_cheat_send(cheatTarget, -1);
+    }
+    cheat_mark("hub");
+
+    /* The game's own list, with its names. A box is a cheat that stays on. A spell is each player's own: it has a
+       button for on and one for off. The others act once. */
+    ImGui::SeparatorText("Game");
+    if (ImGui::BeginTable("list", 2, ImGuiTableFlags_SizingFixedFit)) {
+        for (int i = 0; i < NETPLAY_CHEATS; i++) {
+            const char *name = netplay_cheat_name(i);
+            /* Three cheats do nothing online, and aren't listed: INFINITE LIVES (a death takes no life), SECRET
+               CHEAT (read only when the Carnival bonus level loads, and a level starts without it) and LEVEL SELECT
+               (the title menu's). */
+            if (!name[0] || i == 3 || i == 21 || i == 23) {
+                continue;
+            }
+            /* INFINITE ENERGY, OPEN PORTALS and OPEN LEVELS have their boxes at the top of the window. */
+            if (i == 6 || i == 24 || i == 25) {
+                continue;
+            }
+            ImGui::TableNextColumn();
+            ImGui::PushID(i);
+            snprintf(text, sizeof text, "cheat %d", i);
+            /* The player whose own cheats the row shows: the chosen one, or this player for everyone. A player in
+               another level has a game that this machine doesn't run. */
+            int whose = (cheatTarget < 0 ? netplay_me() : cheatTarget) & 15;
+            bool there = ((v->here >> whose) & 1) != 0;
+            if (i == 22) {
+                /* ALL CHEATS OFF! is for this player's own level. */
+                if (ImGui::Button(name)) {
+                    netplay_cheat_set(i, 1, -1);
+                }
+                cheat_mark(text);
+            } else if (i == 11 || i == 12) {
+                /* A camera turn is for the chosen players. */
+                ImGui::BeginDisabled(!there || !((v->player_usable[whose] >> i) & 1));
+                if (ImGui::Button(name)) {
+                    netplay_cheat_set(i, 1, cheatTarget);
+                }
+                cheat_mark(text);
+                ImGui::EndDisabled();
+            } else if (i >= 14 && i <= 20) {
+                /* A spell is the chosen player's own. A box that is off is disabled while the game refuses the
+                   spell for them. */
+                bool on = (v->player_on[whose] & (1u << i)) != 0;
+                ImGui::BeginDisabled(!there || (!on && !((v->player_usable[whose] >> i) & 1)));
+                if (ImGui::Checkbox(name, &on)) {
+                    netplay_cheat_set(i, on, cheatTarget);
+                }
+                cheat_mark(text);
+                ImGui::EndDisabled();
+            } else {
+                /* A cheat of the whole level. A box that is off is disabled while the game refuses the cheat for
+                   a player in the level. */
+                bool on = ((v->on | v->held) & (1u << i)) != 0;
+                ImGui::BeginDisabled(!on && !((v->player_usable[netplay_me() & 15] >> i) & 1));
+                if (ImGui::Checkbox(name, &on)) {
+                    netplay_cheat_set(i, on, -1);
+                }
+                cheat_mark(text);
+                ImGui::EndDisabled();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndDisabled();
+    ImGui::End();
+}
+
 /* g64coopdx: the chat. The lines come from other players: they're shown as text, never as a format. */
 static char chatInput[81];
 
@@ -1352,13 +1596,19 @@ static void chat_window() {
             plog_printf("menu test: the chat's line has the keyboard");
         }
     }
-    bool send = ImGui::InputText("##say", chatInput, sizeof(chatInput), ImGuiInputTextFlags_EnterReturnsTrue);
+    bool entered = ImGui::InputText("##say", chatInput, sizeof(chatInput), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    send |= ImGui::Button("Send");
+    bool send = ImGui::Button("Send") || entered;
     if (send && chatInput[0]) {
         netplay_chat_send(chatInput);
         chatInput[0] = 0;
-        ImGui::SetKeyboardFocusHere(-1);
+    }
+    if (send) {
+        /* Enter ends the typing in the line. The line gets the keyboard again in the next frame, for the next
+           line of chat. Until then no text line is active: the Enter that is still down must not reach the game,
+           where it is Start. */
+        chatFocus = true;
+        hold_back_keys();
     }
     ImGui::End();
 }
@@ -1419,6 +1669,701 @@ static void draw_name_tags() {
                             IM_COL32(0, 0, 0, 140), 3.0f);
         list->AddText(at, IM_COL32(255, 255, 255, 255), text);
     }
+}
+#endif
+
+#ifdef PORT_STUDIO
+/* g64coopdx: the Forge's panel and its marks over the picture (src/client/netplay.h). Labels and icons only. The pad
+   doesn't move a focus in it: every row has its own pad button (docs/playing-online.md, "Forge"). */
+static bool forgeTyping;   /* a number field of the panel has the keyboard */
+static bool forgeShown;    /* the panel was drawn in the last frame */
+static bool forgeUnfocus;  /* a press outside the panel: its number field lets go of the keyboard */
+static ImVec2 forgePanelMin, forgePanelMax; /* the panel's rectangle in the last frame */
+
+/* 1 while a field of the Forge's panel has the keyboard: no key is the game's or the menu's then. */
+static bool forge_typing() {
+    return !menuOpen && forgeTyping && netplay_active() && netplay_forge_active();
+}
+
+/* A place's spot in the window, in pixels, and an object's radius there: the point at its radius to the edit
+   camera's right. The same seen from any side. Returns false behind the camera. */
+static bool forge_spot(const GfxSceneView *view, const float right[3], const float at[3], float radius, ImVec2 *spot,
+                       float *r) {
+    ImVec2 size = ImGui::GetIO().DisplaySize;
+    float sx, sy, tx, ty, depth;
+
+    if (!gfx_scene_project(view, at[0], at[1], at[2], &sx, &sy, &depth)) {
+        return false;
+    }
+    *spot = ImVec2(sx * size.x, sy * size.y);
+    *r = 0.0f;
+    if (gfx_scene_project(view, at[0] + right[0] * radius, at[1] + right[1] * radius, at[2] + right[2] * radius, &tx,
+                          &ty, &depth)) {
+        float dx = (tx - sx) * size.x, dy = (ty - sy) * size.y;
+        *r = sqrtf(dx * dx + dy * dy);
+    }
+    return true;
+}
+
+/* A ring round a place of the world, as large as the object looks there. Returns its middle and radius. */
+static bool forge_ring(const GfxSceneView *view, const float right[3], const float at[3], float radius, ImU32 color,
+                       float thick, float least, ImVec2 *mid, float *rr) {
+    ImVec2 size = ImGui::GetIO().DisplaySize, c;
+    float r;
+
+    if (!forge_spot(view, right, at, radius, &c, &r)) {
+        return false;
+    }
+    r = r < least ? least : r > size.y * 0.45f ? size.y * 0.45f : r;
+    ImGui::GetBackgroundDrawList()->AddCircle(c, r, color, 48, thick);
+    if (mid != NULL) {
+        *mid = c;
+        *rr = r;
+    }
+    return true;
+}
+
+static ImU32 forge_kind_color(int kind, int alpha) {
+    switch (kind) {
+        case 0: return IM_COL32(210, 160, 90, alpha);
+        case 1: return IM_COL32(235, 80, 80, alpha);
+        case 2: return IM_COL32(245, 210, 50, alpha);
+        default: return IM_COL32(90, 190, 240, alpha);
+    }
+}
+
+/* A small picture for each kind of object: a slab, a spiked ball, a coin, a heart-like gem. */
+static void forge_icon(int kind, bool locked) {
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float s = ImGui::GetTextLineHeight();
+    ImVec2 c = ImVec2(p.x + s * 0.5f, p.y + s * 0.5f);
+
+    switch (kind) {
+        case 0:
+            list->AddRectFilled(ImVec2(p.x, c.y - s * 0.2f), ImVec2(p.x + s, c.y + s * 0.2f), forge_kind_color(0, 255), 2.0f);
+            break;
+        case 1:
+            list->AddTriangleFilled(ImVec2(c.x, p.y), ImVec2(p.x + s, p.y + s), ImVec2(p.x, p.y + s), forge_kind_color(1, 255));
+            break;
+        case 2:
+            list->AddCircleFilled(c, s * 0.45f, forge_kind_color(2, 255), 16);
+            break;
+        default:
+            list->AddQuadFilled(ImVec2(c.x, p.y), ImVec2(p.x + s, c.y), ImVec2(c.x, p.y + s), ImVec2(p.x, c.y),
+                                forge_kind_color(3, 255));
+            break;
+    }
+    ImGui::Dummy(ImVec2(s, s));
+    if (locked) {
+        /* A padlock. */
+        ImGui::SameLine();
+        p = ImGui::GetCursorScreenPos();
+        list->AddCircle(ImVec2(p.x + s * 0.5f, p.y + s * 0.38f), s * 0.26f, IM_COL32(230, 230, 230, 255), 12, 2.0f);
+        list->AddRectFilled(ImVec2(p.x + s * 0.12f, p.y + s * 0.42f), ImVec2(p.x + s * 0.88f, p.y + s),
+                            IM_COL32(230, 230, 230, 255), 2.0f);
+        ImGui::Dummy(ImVec2(s, s));
+    }
+}
+
+/* A kind's picture alone, in a square of side s at p. */
+static void forge_kind_shape(ImDrawList *list, ImVec2 p, float s, int kind, int alpha) {
+    ImVec2 c = ImVec2(p.x + s * 0.5f, p.y + s * 0.5f);
+
+    switch (kind) {
+        case 0:
+            list->AddRectFilled(ImVec2(p.x, c.y - s * 0.2f), ImVec2(p.x + s, c.y + s * 0.2f), forge_kind_color(0, alpha), 2.0f);
+            break;
+        case 1:
+            list->AddTriangleFilled(ImVec2(c.x, p.y), ImVec2(p.x + s, p.y + s), ImVec2(p.x, p.y + s), forge_kind_color(1, alpha));
+            break;
+        case 2:
+            list->AddCircleFilled(c, s * 0.45f, forge_kind_color(2, alpha), 16);
+            break;
+        default:
+            list->AddQuadFilled(ImVec2(c.x, p.y), ImVec2(p.x + s, c.y), ImVec2(c.x, p.y + s), ImVec2(p.x, c.y),
+                                forge_kind_color(3, alpha));
+            break;
+    }
+}
+
+/* A padlock in a square of side s at p. */
+static void forge_padlock(ImDrawList *list, ImVec2 p, float s, ImU32 color) {
+    list->AddCircle(ImVec2(p.x + s * 0.5f, p.y + s * 0.38f), s * 0.26f, color, 12, 2.0f);
+    list->AddRectFilled(ImVec2(p.x + s * 0.12f, p.y + s * 0.42f), ImVec2(p.x + s * 0.88f, p.y + s), color, 2.0f);
+}
+
+/* A red cross on the line: something was refused. A green check mark: something was done. */
+static void forge_cross() {
+    ImGui::SameLine();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float s = ImGui::GetFrameHeight();
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    list->AddLine(ImVec2(p.x + 4.0f, p.y + 4.0f), ImVec2(p.x + s - 4.0f, p.y + s - 4.0f), IM_COL32(240, 60, 60, 255), 3.0f);
+    list->AddLine(ImVec2(p.x + s - 4.0f, p.y + 4.0f), ImVec2(p.x + 4.0f, p.y + s - 4.0f), IM_COL32(240, 60, 60, 255), 3.0f);
+    ImGui::Dummy(ImVec2(s, s));
+}
+
+/* A pack that is there already and that the save writes over: an orange sheet with an arrow down onto it. */
+static void forge_over() {
+    ImGui::SameLine();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float s = ImGui::GetFrameHeight();
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    ImU32 c = IM_COL32(255, 160, 30, 255);
+    list->AddRect(ImVec2(p.x + s * 0.2f, p.y + s * 0.55f), ImVec2(p.x + s * 0.8f, p.y + s * 0.9f), c, 2.0f, 0, 2.0f);
+    list->AddLine(ImVec2(p.x + s * 0.5f, p.y + s * 0.08f), ImVec2(p.x + s * 0.5f, p.y + s * 0.42f), c, 2.0f);
+    list->AddTriangleFilled(ImVec2(p.x + s * 0.3f, p.y + s * 0.3f), ImVec2(p.x + s * 0.7f, p.y + s * 0.3f),
+                            ImVec2(p.x + s * 0.5f, p.y + s * 0.52f), c);
+    ImGui::Dummy(ImVec2(s, s));
+}
+
+/* How far a held button has come: a ring that fills. */
+static void forge_hold(float part) {
+    ImGui::SameLine();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float s = ImGui::GetFrameHeight();
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    ImVec2 c = ImVec2(p.x + s * 0.5f, p.y + s * 0.5f);
+    list->AddCircle(c, s * 0.36f, IM_COL32(110, 110, 110, 255), 24, 2.0f);
+    if (part > 0.0f) {
+        list->PathArcTo(c, s * 0.36f, -1.5708f, -1.5708f + 6.2832f * (part > 1.0f ? 1.0f : part), 24);
+        list->PathStroke(IM_COL32(255, 255, 255, 255), 0, 3.0f);
+    }
+    ImGui::Dummy(ImVec2(s, s));
+}
+
+static void forge_check() {
+    ImGui::SameLine();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float s = ImGui::GetFrameHeight();
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    list->AddLine(ImVec2(p.x + s * 0.15f, p.y + s * 0.55f), ImVec2(p.x + s * 0.4f, p.y + s * 0.8f), IM_COL32(70, 220, 90, 255), 3.0f);
+    list->AddLine(ImVec2(p.x + s * 0.4f, p.y + s * 0.8f), ImVec2(p.x + s * 0.85f, p.y + s * 0.2f), IM_COL32(70, 220, 90, 255), 3.0f);
+    ImGui::Dummy(ImVec2(s, s));
+}
+
+/* An hourglass: edit mode waits for the game. */
+static void forge_hourglass(ImDrawList *list, ImVec2 c, float s, ImU32 color) {
+    list->AddTriangleFilled(ImVec2(c.x - s, c.y - s), ImVec2(c.x + s, c.y - s), c, color);
+    list->AddTriangleFilled(ImVec2(c.x - s, c.y + s), ImVec2(c.x + s, c.y + s), c, color);
+    list->AddLine(ImVec2(c.x - s * 1.2f, c.y - s), ImVec2(c.x + s * 1.2f, c.y - s), color, 2.0f);
+    list->AddLine(ImVec2(c.x - s * 1.2f, c.y + s), ImVec2(c.x + s * 1.2f, c.y + s), color, 2.0f);
+}
+
+/* A pad button's mark beside a row, for a player who uses the pad: a letter in a dark round box. */
+static void forge_glyph(const char *label) {
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    ImGui::SameLine();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImVec2 t = ImGui::CalcTextSize(label);
+    float h = ImGui::GetFrameHeight(), w = t.x + h * 0.6f;
+    if (w < h) {
+        w = h;
+    }
+    list->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(20, 20, 20, 230), h * 0.5f);
+    list->AddRect(p, ImVec2(p.x + w, p.y + h), IM_COL32(200, 200, 200, 255), h * 0.5f, 0, 1.5f);
+    list->AddText(ImVec2(p.x + (w - t.x) * 0.5f, p.y + (h - t.y) * 0.5f), IM_COL32(255, 255, 255, 255), label);
+    ImGui::Dummy(ImVec2(w, h));
+}
+
+/* The pad's D-pad beside a row: a cross with one arm lit (0 up, 1 down). */
+static void forge_dpad(int arm) {
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    ImGui::SameLine();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetFrameHeight(), a = h / 3.0f;
+    ImU32 dim = IM_COL32(110, 110, 110, 255), lit = IM_COL32(255, 255, 255, 255);
+    list->AddRectFilled(ImVec2(p.x + a, p.y), ImVec2(p.x + 2 * a, p.y + h), dim);
+    list->AddRectFilled(ImVec2(p.x, p.y + a), ImVec2(p.x + h, p.y + 2 * a), dim);
+    if (arm == 0) {
+        list->AddRectFilled(ImVec2(p.x + a, p.y), ImVec2(p.x + 2 * a, p.y + a), lit);
+    } else {
+        list->AddRectFilled(ImVec2(p.x + a, p.y + 2 * a), ImVec2(p.x + 2 * a, p.y + h), lit);
+    }
+    ImGui::Dummy(ImVec2(h, h));
+}
+
+/* The pad's D-pad with two arms lit: left and right (0), or up and down (1). */
+static void forge_dpad_pair(int vertical) {
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    ImGui::SameLine();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetFrameHeight(), a = h / 3.0f;
+    ImU32 dim = IM_COL32(110, 110, 110, 255), lit = IM_COL32(255, 255, 255, 255);
+    list->AddRectFilled(ImVec2(p.x + a, p.y), ImVec2(p.x + 2 * a, p.y + h), vertical ? lit : dim);
+    list->AddRectFilled(ImVec2(p.x, p.y + a), ImVec2(p.x + h, p.y + 2 * a), vertical ? dim : lit);
+    list->AddRectFilled(ImVec2(p.x + a, p.y + a), ImVec2(p.x + 2 * a, p.y + 2 * a), dim);
+    ImGui::Dummy(ImVec2(h, h));
+}
+
+/* The save's name takes printable ASCII, as a pack's name must be. */
+static int forge_name_filter(ImGuiInputTextCallbackData *data) {
+    return data->EventChar >= 0x20 && data->EventChar <= 0x7E ? 0 : 1;
+}
+
+/* A label in a column of its own, then the field on the same line. */
+static void forge_label(const char *label, float width) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(width);
+}
+
+static void forge_panel() {
+    const netplay_forge_view *v = netplay_forge_panel();
+    ImVec2 size = ImGui::GetIO().DisplaySize;
+    GfxSceneView view;
+    bool haveView = gfx_scene_view(&view) && view.valid && view.frameW > 0 && view.frameH > 0;
+    bool waiting = netplay_forge_waiting() != 0;
+    static float place[3], yaw;
+    static bool editing[4];
+    static ImVec2 lastSize = ImVec2(180.0f, 120.0f);
+    bool typing = false;
+    /* Everything grows with the window: the game's own text does too. */
+    float scale = size.y / 720.0f < 1.0f ? 1.0f : size.y / 720.0f > 2.5f ? 2.5f : size.y / 720.0f;
+    float px0 = 0.0f, py0 = 0.0f, px1 = size.x, py1 = size.y;
+    ImDrawList *bg = ImGui::GetBackgroundDrawList();
+
+    forgeShown = true;
+    if (forgeUnfocus) {
+        ImGui::SetWindowFocus(NULL);
+        forgeUnfocus = false;
+    }
+    if (haveView) {
+        px0 = view.frameX * size.x, py0 = view.frameY * size.y;
+        px1 = (view.frameX + view.frameW) * size.x, py1 = (view.frameY + view.frameH) * size.y;
+        /* The picture's frame: orange in edit mode, gray while edit mode waits. */
+        bg->AddRect(ImVec2(px0 + 1.5f * scale, py0 + 1.5f * scale), ImVec2(px1 - 1.5f * scale, py1 - 1.5f * scale),
+                    waiting ? IM_COL32(170, 170, 170, 160) : IM_COL32(255, 160, 30, 220), 0.0f, 0, 3.0f * scale);
+    }
+    if (haveView && !waiting) {
+        ImVec2 c;
+        float r;
+        /* Nothing is drawn outside the picture: a place behind its edge has a spot in the black bars. */
+        bg->PushClipRect(ImVec2(px0, py0), ImVec2(px1, py1), true);
+        /* A small mark on each object that can be picked: its kind's color; gray and square when it is fixed. */
+        for (int i = 0; i < v->marks; i++) {
+            const netplay_forge_mark *m = &v->mark[i];
+            if (!forge_spot(&view, v->right, m->at, m->radius, &c, &r)) {
+                continue;
+            }
+            /* The panel covers this one. */
+            float pm = 8.0f * scale;
+            if (c.x > forgePanelMin.x - pm && c.x < forgePanelMax.x + pm && c.y > forgePanelMin.y - pm
+                && c.y < forgePanelMax.y + pm) {
+                continue;
+            }
+            float d = 5.0f * scale;
+            if (m->padlock) {
+                /* A player locked it: a small padlock in its kind's color. */
+                float ps = 13.0f * scale;
+                bg->AddRectFilled(ImVec2(c.x - ps * 0.6f, c.y - ps * 0.6f), ImVec2(c.x + ps * 0.6f, c.y + ps * 0.6f),
+                                  IM_COL32(0, 0, 0, 170), 3.0f);
+                forge_padlock(bg, ImVec2(c.x - ps * 0.5f, c.y - ps * 0.5f), ps, forge_kind_color(m->kind, 255));
+            } else if (m->locked) {
+                d = 3.5f * scale;
+                bg->AddRectFilled(ImVec2(c.x - d - 1.5f, c.y - d - 1.5f), ImVec2(c.x + d + 1.5f, c.y + d + 1.5f),
+                                  IM_COL32(0, 0, 0, 170));
+                bg->AddRectFilled(ImVec2(c.x - d, c.y - d), ImVec2(c.x + d, c.y + d), IM_COL32(160, 160, 160, 230));
+            } else {
+                bg->AddCircleFilled(c, d + 2.0f * scale, IM_COL32(255, 255, 255, 230), 16);
+                bg->AddCircleFilled(c, d, forge_kind_color(m->kind, 255), 16);
+            }
+        }
+        if (v->haveAim) {
+            forge_ring(&view, v->right, v->aim, v->aimRadius, IM_COL32(255, 255, 255, 220), 2.0f * scale, 12.0f * scale,
+                       NULL, NULL);
+        }
+        if (v->havePicked) {
+            ImVec2 mid;
+            float rr;
+            ImU32 color = v->locked ? IM_COL32(230, 90, 90, 255) : IM_COL32(255, 210, 60, 255);
+            if (forge_ring(&view, v->right, v->pickedAt, v->pickedRadius, color, 3.0f * scale, 14.0f * scale, &mid, &rr)) {
+                /* The way the object faces: a tick from the ring's middle toward its front. */
+                if (v->haveFront && forge_spot(&view, v->right, v->pickedFront, 0.0f, &c, &r)) {
+                    float dx = c.x - mid.x, dy = c.y - mid.y, len = sqrtf(dx * dx + dy * dy);
+                    if (len > 1.0f) {
+                        bg->AddLine(ImVec2(mid.x + dx / len * rr * 0.6f, mid.y + dy / len * rr * 0.6f),
+                                    ImVec2(mid.x + dx / len * rr * 1.25f, mid.y + dy / len * rr * 1.25f), color, 3.0f * scale);
+                    }
+                }
+            }
+        }
+        if (v->haveRefused) {
+            /* The object whose undo was refused: a red ring that beats. */
+            float beat = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 12.0f);
+            forge_ring(&view, v->right, v->refusedAt, v->refusedRadius, IM_COL32(240, 50, 50, (int)(140 + 115 * beat)),
+                       (3.0f + 2.0f * beat) * scale, 18.0f * scale, NULL, NULL);
+        }
+        if (v->missedPick) {
+            /* A pick that found nothing: a small red cross where it aimed. */
+            ImVec2 m = v->missX >= 0.0f ? ImVec2(v->missX * size.x, v->missY * size.y)
+                                         : ImVec2((px0 + px1) * 0.5f, (py0 + py1) * 0.5f);
+            float d = 7.0f * scale;
+            bg->AddLine(ImVec2(m.x - d, m.y - d), ImVec2(m.x + d, m.y + d), IM_COL32(240, 60, 60, 255), 2.5f * scale);
+            bg->AddLine(ImVec2(m.x + d, m.y - d), ImVec2(m.x - d, m.y + d), IM_COL32(240, 60, 60, 255), 2.5f * scale);
+        }
+        if (!v->aimMouse) {
+            /* The pad aims at the picture's middle: a cross with a dark edge. */
+            c = ImVec2((px0 + px1) * 0.5f, (py0 + py1) * 0.5f);
+            float d = 9.0f * scale;
+            bg->AddLine(ImVec2(c.x - d, c.y), ImVec2(c.x + d, c.y), IM_COL32(0, 0, 0, 200), 4.5f * scale);
+            bg->AddLine(ImVec2(c.x, c.y - d), ImVec2(c.x, c.y + d), IM_COL32(0, 0, 0, 200), 4.5f * scale);
+            bg->AddLine(ImVec2(c.x - d, c.y), ImVec2(c.x + d, c.y), IM_COL32(255, 255, 255, 240), 2.0f * scale);
+            bg->AddLine(ImVec2(c.x, c.y - d), ImVec2(c.x, c.y + d), IM_COL32(255, 255, 255, 240), 2.0f * scale);
+        }
+        bg->PopClipRect();
+    }
+    /* The panel stands in the black bar right of the picture when it fits there; otherwise in the picture's top right
+       corner, inside the frame. */
+    {
+        float margin = 12.0f * scale, x, y;
+        if (size.x - px1 >= lastSize.x + 2.0f * margin) {
+            x = size.x - margin;
+            y = (menuOpen ? 34.0f : 0.0f) + margin;
+        } else {
+            x = px1 - margin;
+            y = (menuOpen ? 34.0f : 0.0f) + py0 + margin;
+        }
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+    }
+    ImGui::SetNextWindowBgAlpha(0.85f);
+    if (!ImGui::Begin("Forge", NULL,
+                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove
+                          | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize
+                          | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::End();
+        forgeTyping = false;
+        forgePanelMin = forgePanelMax = ImVec2(0.0f, 0.0f);
+        return;
+    }
+    forgePanelMin = ImGui::GetWindowPos();
+    forgePanelMax = ImVec2(forgePanelMin.x + ImGui::GetWindowSize().x, forgePanelMin.y + ImGui::GetWindowSize().y);
+    ImGui::SetWindowFontScale(scale);
+    if (waiting) {
+        float s = ImGui::GetTextLineHeight();
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        forge_hourglass(ImGui::GetWindowDrawList(), ImVec2(p.x + s, p.y + s), s * 0.6f, IM_COL32(230, 230, 230, 255));
+        ImGui::Dummy(ImVec2(s * 2.0f, s * 2.0f));
+        lastSize = ImGui::GetWindowSize();
+        ImGui::End();
+        forgeTyping = false;
+        return;
+    }
+    float labelW = ImGui::CalcTextSize("Snap").x + 10.0f * scale;
+    bool pad = !v->aimMouse;
+    ImGui::PushItemWidth(90.0f * scale);
+    if (v->picked) {
+        static const char *const axis[3] = {"X", "Y", "Z"};
+
+        forge_icon(v->kind, v->locked != 0 && !v->padlock);
+        if (v->padlock) {
+            /* A player's lock: a yellow padlock. A gray one is an object that the Forge can't change. */
+            ImGui::SameLine();
+            ImVec2 lp = ImGui::GetCursorScreenPos();
+            float ls = ImGui::GetTextLineHeight();
+            forge_padlock(ImGui::GetWindowDrawList(), lp, ls, IM_COL32(255, 210, 60, 255));
+            ImGui::Dummy(ImVec2(ls, ls));
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(v->name);
+        for (int k = 0; k < 3; k++) {
+            char id[8];
+            if (!editing[k]) {
+                place[k] = v->pos[k];
+            }
+            forge_label(axis[k], labelW);
+            if (v->locked) {
+                ImGui::Text("%.1f", v->pos[k]);
+                continue;
+            }
+            snprintf(id, sizeof id, "##%s", axis[k]);
+            /* Enter, or leaving the field, moves the object. */
+            ImGui::InputFloat(id, &place[k], 0.0f, 0.0f, "%.1f");
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                netplay_forge_set_place(place[0], place[1], place[2]);
+            }
+            editing[k] = ImGui::IsItemActive();
+            typing |= editing[k];
+        }
+        if (v->turnable) {
+            static const char *const snaps[4] = {"Off", "15", "45", "90"};
+            static const int degrees[4] = {0, 15, 45, 90};
+            int snap = v->snap == 15 ? 1 : v->snap == 45 ? 2 : v->snap == 90 ? 3 : 0;
+
+            if (!editing[3]) {
+                yaw = v->yaw;
+            }
+            forge_label("Yaw", labelW);
+            ImGui::InputFloat("##Yaw", &yaw, 0.0f, 0.0f, "%.1f");
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                netplay_forge_set_yaw(yaw);
+            }
+            editing[3] = ImGui::IsItemActive();
+            typing |= editing[3];
+            if (pad && !v->palette) {
+                forge_glyph("LB");
+                forge_glyph("RB");
+            }
+            forge_label("Snap", labelW);
+            if (ImGui::Combo("##Snap", &snap, snaps, 4)) {
+                netplay_forge_set_snap(degrees[snap]);
+            }
+            if (pad && !v->palette) {
+                forge_glyph("X");
+            }
+            if (ImGui::Button("Reset")) {
+                netplay_forge_press(NETPLAY_FORGE_RESET);
+            }
+            if (pad && !v->palette) {
+                forge_glyph("Y");
+            }
+        }
+        /* Copy, delete and lock the picked object. With the pad, Y and X do the first two while the palette is
+           open, and a click of the left stick locks. */
+        ImGui::BeginDisabled(!v->copyable);
+        if (ImGui::Button("Copy")) {
+            netplay_forge_press(NETPLAY_FORGE_COPY);
+        }
+        ImGui::EndDisabled();
+        if (pad && v->palette) {
+            forge_glyph("Y");
+        }
+        if (v->editRefused == NETPLAY_FORGE_AT_COPY) {
+            forge_cross();
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!v->deletable);
+        if (ImGui::Button("Delete")) {
+            netplay_forge_press(NETPLAY_FORGE_DELETE);
+        }
+        ImGui::EndDisabled();
+        if (pad && v->palette) {
+            forge_glyph("X");
+        }
+        if (v->editRefused == NETPLAY_FORGE_AT_DELETE) {
+            forge_cross();
+        }
+        if (v->padlock) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.58f, 0.10f, 1.0f));
+        }
+        bool lockPressed = ImGui::Button("Lock");
+        if (v->padlock) {
+            ImGui::PopStyleColor();
+        }
+        if (lockPressed) {
+            netplay_forge_press(NETPLAY_FORGE_LOCK);
+        }
+        if (pad && !v->palette) {
+            forge_glyph("LS");
+        }
+        if (v->editRefused == NETPLAY_FORGE_AT_LOCK) {
+            forge_cross();
+        }
+        ImGui::Separator();
+    }
+    /* The palette: a button opens it. Its tabs are the four kinds, and its rows what the level's banks hold of the
+       kind. A click on a row adds that thing; with the pad, A adds the lit row. A row that doesn't fit now is dim,
+       with a red dot. */
+    {
+        static int shownRow = -1, shownKind = -1;
+        if (v->palette) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        }
+        bool toggle = ImGui::Button("Add");
+        if (v->palette) {
+            ImGui::PopStyleColor();
+        }
+        if (toggle) {
+            netplay_forge_press(NETPLAY_FORGE_PALETTE);
+        }
+        if (pad) {
+            forge_glyph(v->palette ? "B" : "RS");
+        }
+        if (v->editRefused == NETPLAY_FORGE_AT_ADD) {
+            forge_cross();
+        }
+        if (v->palette) {
+            float s = ImGui::GetFrameHeight();
+            ImDrawList *list = ImGui::GetWindowDrawList();
+            for (int k = 0; k < 4; k++) {
+                char id[12];
+                snprintf(id, sizeof id, "##kind%d", k);
+                if (k > 0) {
+                    ImGui::SameLine();
+                }
+                ImVec2 p = ImGui::GetCursorScreenPos();
+                if (ImGui::InvisibleButton(id, ImVec2(s * 1.5f, s))) {
+                    netplay_forge_palette_choose(k, -1);
+                }
+                if (k == v->paletteKind) {
+                    list->AddRectFilled(p, ImVec2(p.x + s * 1.5f, p.y + s), IM_COL32(255, 160, 30, 90), 3.0f);
+                    list->AddRect(p, ImVec2(p.x + s * 1.5f, p.y + s), IM_COL32(255, 160, 30, 255), 3.0f, 0, 2.0f);
+                } else if (ImGui::IsItemHovered()) {
+                    list->AddRect(p, ImVec2(p.x + s * 1.5f, p.y + s), IM_COL32(200, 200, 200, 200), 3.0f);
+                }
+                forge_kind_shape(list, ImVec2(p.x + s * 0.4f, p.y + s * 0.15f), s * 0.7f, k, 255);
+            }
+            if (pad) {
+                forge_dpad_pair(0);
+            }
+            /* The list is as tall as the window leaves room for, up to 16 rows. */
+            float rowH = ImGui::GetTextLineHeightWithSpacing();
+            float room = (size.y - ImGui::GetCursorScreenPos().y - 150.0f * scale) / rowH;
+            /* A short list is as tall as its rows. */
+            room = room < 6.5f ? 6.5f : room > 16.5f ? 16.5f : room;
+            if ((float)v->paletteCount + 1.0f < room) {
+                room = (float)v->paletteCount + 1.0f;
+            }
+            ImGui::BeginChild("##choices", ImVec2(190.0f * scale, rowH * room), true);
+            for (int i = 0; i < v->paletteCount; i++) {
+                const netplay_forge_choice *c = &v->choices[i];
+                char row[40];
+                /* A line between the models of the level's own platforms and the banks' other models. */
+                if (i > 0 && v->choices[i - 1].level && !c->level) {
+                    ImGui::Separator();
+                }
+                snprintf(row, sizeof row, "%s##c%d", c->name, i);
+                if (!c->fits) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.55f, 0.55f, 1.0f));
+                }
+                if (ImGui::Selectable(row, i == v->paletteChoice)) {
+                    netplay_forge_palette_choose(v->paletteKind, i);
+                    netplay_forge_press(NETPLAY_FORGE_ADD);
+                }
+                if (!c->fits) {
+                    ImGui::PopStyleColor();
+                    ImVec2 a = ImGui::GetItemRectMax();
+                    float r = ImGui::GetTextLineHeight() * 0.22f;
+                    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(a.x - r * 2.5f, a.y - ImGui::GetTextLineHeight() * 0.5f), r,
+                                                                IM_COL32(230, 60, 60, 255), 12);
+                }
+                if (v->paletteKind == 0) {
+                    /* The model's size: one to four small blocks, at the row's right. */
+                    ImVec2 a = ImGui::GetItemRectMax();
+                    float b = ImGui::GetTextLineHeight() * 0.28f, y = a.y - ImGui::GetTextLineHeight() * 0.5f;
+                    float x = a.x - b * 5.0f - (c->fits ? 0.0f : b * 3.0f);
+                    for (int k = 0; k < 4; k++) {
+                        ImGui::GetWindowDrawList()->AddRectFilled(
+                            ImVec2(x - (float)k * b * 1.4f - b, y - b * 0.5f - (float)(3 - k) * 0.0f), ImVec2(x - (float)k * b * 1.4f, y + b * 0.5f),
+                            3 - k <= c->size ? IM_COL32(200, 200, 200, c->fits ? 255 : 120) : IM_COL32(80, 80, 80, 160));
+                    }
+                }
+                /* The row that the pad or the keys moved to comes into sight. */
+                if (i == v->paletteChoice && (shownRow != i || shownKind != v->paletteKind)) {
+                    ImGui::SetScrollHereY(0.5f);
+                }
+            }
+            shownRow = v->paletteChoice;
+            shownKind = v->paletteKind;
+            ImGui::EndChild();
+            if (pad) {
+                forge_dpad_pair(1);
+                forge_glyph("A");
+            }
+        } else {
+            shownRow = -1;
+        }
+        ImGui::Separator();
+    }
+    ImGui::BeginDisabled(v->undo == 0);
+    if (ImGui::Button("Undo")) {
+        netplay_forge_press(NETPLAY_FORGE_UNDO);
+    }
+    ImGui::EndDisabled();
+    if (pad) {
+        forge_dpad(1);
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(v->redo == 0);
+    if (ImGui::Button("Redo")) {
+        netplay_forge_press(NETPLAY_FORGE_REDO);
+    }
+    ImGui::EndDisabled();
+    if (pad) {
+        forge_dpad(0);
+    }
+    if (v->refused) {
+        /* A red cross: the host refused the undo or redo. */
+        forge_cross();
+    }
+    /* The back sides of faces that the game shows from one side only: see-through, in this picture only. */
+    {
+        bool back = netplay_forge_back_sides() != 0;
+        if (ImGui::Checkbox("Back sides", &back)) {
+            netplay_forge_set_back_sides(back);
+            plog_printf("g64coopdx: forge: back sides %s", back ? "on" : "off");
+        }
+        /* For tests: G64_TEST_FORGE_PANEL makes the log say where the box is, when it has moved. */
+        static int logOn = -1, lastX, lastY;
+        ImVec2 box = ImVec2(ImGui::GetItemRectMin().x + ImGui::GetFrameHeight() * 0.5f,
+                            (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+        if (logOn < 0) {
+            logOn = getenv("G64_TEST_FORGE_PANEL") != NULL;
+        }
+        if (logOn && (abs((int)box.x - lastX) > 1 || abs((int)box.y - lastY) > 1)) {
+            lastX = (int)box.x;
+            lastY = (int)box.y;
+            plog_printf("g64coopdx: forge: back sides box at %d %d", lastX, lastY);
+        }
+    }
+    /* The save: the pack's name, and the button. A check mark for two seconds when the pack was written, a red
+       cross when it wasn't. */
+    {
+        static char name[33];
+        static bool naming;
+        if (!naming) {
+            snprintf(name, sizeof name, "%s", v->saveName);
+        }
+        forge_label("Name", labelW);
+        ImGui::PushItemWidth(150.0f * scale);
+        ImGui::InputText("##Name", name, sizeof name, ImGuiInputTextFlags_CallbackCharFilter, forge_name_filter);
+        ImGui::PopItemWidth();
+        {
+            /* For tests: G64_TEST_FORGE_PANEL makes the log say where the name's field is, when it has moved. */
+            static int logOn = -1, lastX, lastY;
+            ImVec2 mid = ImVec2((ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f,
+                                (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+            if (logOn < 0) {
+                logOn = getenv("G64_TEST_FORGE_PANEL") != NULL;
+            }
+            if (logOn && (abs((int)mid.x - lastX) > 1 || abs((int)mid.y - lastY) > 1)) {
+                lastX = (int)mid.x;
+                lastY = (int)mid.y;
+                plog_printf("g64coopdx: forge: name field at %d %d", lastX, lastY);
+            }
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            netplay_forge_set_save_name(name);
+        }
+        naming = ImGui::IsItemActive();
+        typing |= naming;
+        if (ImGui::Button("Save")) {
+            netplay_forge_set_save_name(name);
+            netplay_forge_press(NETPLAY_FORGE_SAVE);
+        }
+        if (pad && v->palette) {
+            /* The pad saves with both bumpers held for a second. */
+            forge_glyph("LB");
+            forge_glyph("RB");
+            forge_hold(v->saveHold);
+        }
+        if (v->saveExists) {
+            forge_over();
+        }
+        if (v->saved > 0) {
+            forge_check();
+        } else if (v->saved < 0) {
+            forge_cross();
+        }
+    }
+    if (!v->picked) {
+        ImGui::Text("Speed  %gx", (double)v->speed);
+    }
+    ImGui::PopItemWidth();
+    lastSize = ImGui::GetWindowSize();
+    ImGui::End();
+    forgeTyping = typing;
 }
 #endif
 
@@ -1542,13 +2487,25 @@ void menu_bar() {
     }
 #ifdef PORT_STUDIO
     if (menu_online()) {
-        if (ImGui::BeginMenu("Online game")) {
+        /* Singleplayer's tools play alone: no players to list and no chat. LEVEL SELECT has no cheats. */
+        bool single = netplay_single() != 0;
+        if (ImGui::BeginMenu(single ? "Game" : "Online game")) {
             /* The same choices as the controller's pause menu (netplay.c), for the mouse. Item 0 is Resume. After
                the game has ended for this player, only leaving is left. */
             bool over = netplay_failed() != 0;
             if (!over) {
-                ImGui::MenuItem("Players", NULL, &win.players);
-                ImGui::MenuItem("Chat", NULL, &win.chat);
+                if (!single) {
+                    ImGui::MenuItem("Players", NULL, &win.players);
+                    ImGui::MenuItem("Chat", NULL, &win.chat);
+                }
+                if (netplay_cheats_offered())
+                    ImGui::MenuItem("Cheats", NULL, &win.onlineCheats);
+                /* The Forge's edit mode, as Tab and the pad's Back switch it. Only the level editor has it. */
+                if (netplay_editor() &&
+                    ImGui::MenuItem("Forge", "Tab", netplay_forge_active() || netplay_forge_waiting())) {
+                    netplay_forge_toggle();
+                    set_open(false);
+                }
                 ImGui::Separator();
             }
             for (int i = over ? netplay_pause_items() - 1 : 1; i < netplay_pause_items(); i++) {
@@ -1583,15 +2540,31 @@ void menu_bar() {
         }
         if (netplay_failed()) {
             ImGui::TextDisabled("   %s", netplay_failure());
-        } else {
-            ImGui::TextDisabled("   Esc: close the menu. The game goes on for everyone.");
         }
         ImGui::EndMainMenuBar();
         return;
     }
 #endif
     if (menu_tools_hidden()) {
-        /* Playing alone: the settings and the log only. */
+        /* Playing alone: the settings, leaving the game and the log only. Leave asks once more, as in the online
+           game. */
+        if (soloOffer && ImGui::BeginMenu("Game")) {
+            if (!leaveAsked) {
+                if (ImGui::Selectable("Leave", false, ImGuiSelectableFlags_DontClosePopups)) {
+                    leaveAsked = true;
+                }
+            } else {
+                ImGui::TextDisabled("%s", "Leave?");
+                if (ImGui::MenuItem("Yes")) {
+                    soloLeave = true;
+                    set_open(false);
+                }
+                if (ImGui::Selectable("No", false, ImGuiSelectableFlags_DontClosePopups)) {
+                    leaveAsked = false;
+                }
+            }
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu("Log")) {
             ImGui::MenuItem("Log window", NULL, &win.log);
             ImGui::EndMenu();
@@ -1815,7 +2788,7 @@ int menu_handle_event(const SDL_Event *e) {
     }
     /* g64coopdx: Y opens the chat's line in an online game, unless the player gave Y to an input. */
     if (e->type == SDL_KEYDOWN && !e->key.repeat && e->key.keysym.scancode == SDL_SCANCODE_Y && !menuOpen &&
-        menu_online() && !netplay_failed() && rebindInput < 0) {
+        menu_online() && !netplay_failed() && rebindInput < 0 && !forge_typing()) {
         bool bound = false;
         for (int i = 0; i < IN_COUNT; i++) {
             for (int s = 0; s < KEY_SLOTS; s++) {
@@ -1842,12 +2815,41 @@ int menu_handle_event(const SDL_Event *e) {
             rebindPad = false;
             return 1;
         }
+#ifdef PORT_STUDIO
+        /* g64coopdx: in the Forge, Esc first ends the typing in a field, then closes the palette. Only then it
+           opens the menu. */
+        if (sc == SDL_SCANCODE_ESCAPE && !menuOpen && forge_typing()) {
+            forgeUnfocus = true;
+            return 1;
+        }
+        if (sc == SDL_SCANCODE_ESCAPE && !menuOpen && netplay_active() && netplay_forge_active() &&
+            netplay_forge_panel()->palette) {
+            netplay_forge_press(NETPLAY_FORGE_CLOSE);
+            return 1;
+        }
+#endif
         if (sc == SDL_SCANCODE_ESCAPE) {
             set_open(!menuOpen);
             return 1;
         }
     }
 #ifdef PORT_STUDIO
+    if (!menuOpen && netplay_active() && netplay_forge_active() && forgeShown) {
+        /* g64coopdx: the Forge's panel shows with the menu closed: the mouse works on it, and its number fields take
+           the keyboard while one of them is typed in. */
+        bool mouse = e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP || e->type == SDL_MOUSEMOTION
+                     || e->type == SDL_MOUSEWHEEL;
+        bool keys = e->type == SDL_KEYDOWN || e->type == SDL_KEYUP || e->type == SDL_TEXTINPUT;
+        if (mouse || keys) {
+            ImGui_ImplSDL2_ProcessEvent(e);
+        }
+        /* A press outside the panel ends the typing there, and applies the number. It picks and drops nothing. */
+        if (e->type == SDL_MOUSEBUTTONDOWN && !ImGui::GetIO().WantCaptureMouse && forgeTyping) {
+            forgeUnfocus = true;
+            return 1;
+        }
+        return (mouse && e->type != SDL_MOUSEMOTION && ImGui::GetIO().WantCaptureMouse) || (keys && forgeTyping);
+    }
     if (!menuOpen && studio_paused() && !menu_tools_hidden()) {
         /* The studio bar shows while paused: the mouse works on it. */
         ImGui_ImplSDL2_ProcessEvent(e);
@@ -1869,6 +2871,14 @@ int menu_is_open(void) {
 }
 
 int menu_takes_keys(void) {
+#ifdef PORT_STUDIO
+    if (forge_typing()) {
+        return 1;
+    }
+#endif
+    if (keys_held_back()) {
+        return 1;
+    }
     if (!menuOpen) {
         return 0;
     }
@@ -1887,6 +2897,33 @@ void menu_open(void) {
     set_open(true);
 }
 
+void menu_set_open(int open) {
+    set_open(open != 0);
+}
+
+void menu_close_windows(void) {
+    memset(&win, 0, sizeof win);
+}
+
+void menu_open_window(int which) {
+    set_open(true);
+    win.graphics = which == MENU_WINDOW_GRAPHICS;
+    win.audio = which == MENU_WINDOW_AUDIO;
+    win.controls = which == MENU_WINDOW_CONTROLS;
+    win.player = which == MENU_WINDOW_PLAYER;
+}
+
+void menu_offer_leave(int on) {
+    soloOffer = on != 0;
+    soloLeave = false;
+}
+
+int menu_take_leave(void) {
+    int r = soloLeave ? 1 : 0;
+    soloLeave = false;
+    return r;
+}
+
 void menu_draw(SDL_Window *window) {
     frameCount++;
 #ifdef PORT_STUDIO
@@ -1896,11 +2933,26 @@ void menu_draw(SDL_Window *window) {
         if (chatAt == -2) {
             chatAt = getenv("G64_TEST_CHAT_FOCUS") ? atol(getenv("G64_TEST_CHAT_FOCUS")) : -1;
         }
-        if (menu_online() && ++onlineFrames == chatAt) {
+        if (menu_online() && onlineFrames + 1 == chatAt) {
             set_open(true);
             win.chat = true;
             chatFocus = true;
         }
+        if (cheatMarks < 0) {
+            cheatMarks = getenv("G64_TEST_CHEATS") ? atoi(getenv("G64_TEST_CHEATS")) : 0;
+        }
+        if (menu_online() && ++onlineFrames == cheatMarks) {
+            set_open(true);
+            win.onlineCheats = true;
+        }
+        /* Singleplayer's CHEATS opens the Cheats window when its game starts. */
+        static bool wasOnline;
+        bool online = menu_online();
+        if (online && !wasOnline && netplay_single() == NETPLAY_SINGLE_CHEATS) {
+            set_open(true);
+            win.onlineCheats = true;
+        }
+        wasOnline = online;
     }
 #endif
     if (menu_tools_hidden()) {
@@ -1936,8 +2988,12 @@ void menu_draw(SDL_Window *window) {
     }
 #ifdef PORT_STUDIO
     bool tags = menu_online() && netplay_name_tags() && !netplay_failed();
+    bool forge = menu_online() && (netplay_forge_active() || netplay_forge_waiting()) && !netplay_failed();
+    if (!forge) {
+        forgeShown = forgeTyping = false;
+    }
     if (!menuOpen && !showFps && !rec_active() && !cfg->showNames && !cfg->pauseLogic && testFrames < 0
-        && !studio_paused() && !tags) {
+        && !studio_paused() && !tags && !forge) {
         return;
     }
 #else
@@ -1956,6 +3012,9 @@ void menu_draw(SDL_Window *window) {
 #ifdef PORT_STUDIO
     if (tags) {
         draw_name_tags();
+    }
+    if (forge) {
+        forge_panel();
     }
     if (menuOpen && quickChat) {
         quick_chat_window();
@@ -1999,6 +3058,10 @@ void menu_draw(SDL_Window *window) {
             }
             chatWasOpen = win.chat;
             if (win.chat) chat_window();
+            /* At the window's right edge: the middle of the picture, where a tip shows, stays free. */
+            ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 10.0f, 30.0f), ImGuiCond_FirstUseEver,
+                                    ImVec2(1.0f, 0.0f));
+            if (win.onlineCheats && netplay_cheats_offered()) online_cheats_window();
         }
 #endif
     }

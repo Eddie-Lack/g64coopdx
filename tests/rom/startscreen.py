@@ -13,7 +13,7 @@ Four rounds. In the first two a host and a joiner meet on the start screen:
 2. The joiner types its name with the controller's steps and the room code with stray letters (G64_LAUNCHER_KEYS),
    and joins. The host leaves (WEEMITT_QUIT_FRAMES). The joiner must learn it at once, from the host's goodbye, not
    after the 10 seconds in which a silent host counts as gone.
-3. A pack alone, from HOST GAME and with --try-pack: the game starts in the pack's level. QUIT ends the program.
+3. A pack alone, from HOST GAME and with --try-pack: the game starts in the pack's level. EXIT ends the program.
 4. One program at a time, and a host and a joiner once:
    - The glove on the start screen must be drawn with the depth buffer. Held still facing front (G64_LAUNCHER_TURN),
      its eyes must show inside its outline. Turned away, the star on its back must show. Without the depth buffer the
@@ -124,10 +124,11 @@ def meet(args, work, display, host_env, join_env, round_name, by_keys=False, joi
         host.stop()
         return None, None
     if by_keys:
-        # A player with a controller: on OPTIONS, NAME, the old name goes, and the controller makes "BB" (A adds an
-        # A, right makes it a B). Then JOIN GAME, and the code typed with stray letters.
-        keys = ["down", "down", "a"] + ["back"] * 6 + ["pa", "pr", "pa", "pr", "b", "up", "a",
-                                                      "t:" + junk_code(m.group(1)), "a"]
+        # A player with a controller: on SETTINGS, PLAYER, NAME, the old name goes, and the controller makes "BB" (A
+        # adds an A, right makes it a B). B twice goes back to the first page. Then MULTIPLAYER, JOIN GAME, and the code
+        # typed with stray letters.
+        keys = ["down", "down", "down", "a", "a"] + ["back"] * 6 + ["pa", "pr", "pa", "pr", "b", "b", "up", "up", "a",
+                                                                    "down", "a", "t:" + junk_code(m.group(1)), "a"]
         joiner = Program(args, work, round_name + "-join", display, dict({"G64_LAUNCHER_KEYS": ",".join(keys)},
                                                                          **join_env), [])
     else:
@@ -143,7 +144,8 @@ def round_one(args, work, display):
     # same on both machines): the host's chat notes where it went.
     exits = {"G64_TEST_EXITS": "0:300:1:6"}
     host, joiner = meet(args, work, display, dict({"G64_LAUNCHER_START": "2", "G64_TEST_KICK": "1200"}, **exits),
-                        dict({"G64_TEST_CHAT_FOCUS": "30"}, **exits), "one", join_name=None)
+                        dict({"G64_TEST_CHAT_FOCUS": "30", "G64_TEST_MENU_LOG": "1"}, **exits), "one",
+                        join_name=None)
     if not host:
         return check(False, "the host gets a room code")
     try:
@@ -163,19 +165,52 @@ def round_one(args, work, display):
             subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env)
             time.sleep(0.5)
             subprocess.run(["xdotool", "type", "--delay", "60", "typed after the start screen"], env=env)
-            subprocess.run(["xdotool", "key", "Return"], env=env)
+            # In the Chat window too, Enter stays down for a while.
+            subprocess.run(["xdotool", "keydown", "Return"], env=env)
+            time.sleep(0.7)
+            subprocess.run(["xdotool", "keyup", "Return"], env=env)
 
             ok &= check(host.wait_for(r"chat: Player 2: typed after the start screen", 20, "log") is not None,
                         "a chat line typed in a game started from the start screen reaches the host")
+            # The next line in the Chat window, with no click: the line has the keyboard again. Enter is tapped.
+            time.sleep(0.5)
+            subprocess.run(["xdotool", "type", "--delay", "60", "window line two"], env=env)
+            subprocess.run(["xdotool", "key", "Return"], env=env)
+            ok &= check(host.wait_for(r"chat: Player 2: window line two", 20, "log") is not None,
+                        "a second line in the Chat window takes its text and sends")
+            time.sleep(1.0)
+            ok &= check(not re.search(r"menu test: the pause menu is open", joiner.log()),
+                        "Enter in the Chat window doesn't open the pause menu")
             # The chat key: Escape closes the menu, Y opens the chat's line, Enter sends it.
             subprocess.run(["xdotool", "key", "Escape"], env=env)
             time.sleep(1.0)
             subprocess.run(["xdotool", "key", "y"], env=env)
             time.sleep(1.5)
             subprocess.run(["xdotool", "type", "--delay", "60", "said with the chat key"], env=env)
-            subprocess.run(["xdotool", "key", "Return"], env=env)
+            # Enter stays down for a while, as a finger holds it. Enter is also Start, the game's pause.
+            subprocess.run(["xdotool", "keydown", "Return"], env=env)
+            time.sleep(0.7)
+            subprocess.run(["xdotool", "keyup", "Return"], env=env)
             ok &= check(host.wait_for(r"chat: Player 2: said with the chat key", 20, "log") is not None,
                         "the chat key opens a line that sends, without the key's own letter")
+            time.sleep(1.0)
+            ok &= check(not re.search(r"menu test: the pause menu is open", joiner.log()),
+                        "the Enter that sends a chat line doesn't open the pause menu")
+            # A second line: it opens, takes the text and sends it. The first Enter isn't held for it.
+            subprocess.run(["xdotool", "key", "y"], env=env)
+            time.sleep(1.5)
+            subprocess.run(["xdotool", "type", "--delay", "60", "said once more"], env=env)
+            time.sleep(1.0)
+            ok &= check(not re.search(r"chat: Player 2: said o", host.log()),
+                        "a second chat line waits for its own Enter")
+            subprocess.run(["xdotool", "keydown", "Return"], env=env)
+            time.sleep(0.7)
+            subprocess.run(["xdotool", "keyup", "Return"], env=env)
+            ok &= check(host.wait_for(r"chat: Player 2: said once more", 20, "log") is not None,
+                        "a second chat line takes its text and sends")
+            time.sleep(1.0)
+            ok &= check(not re.search(r"menu test: the pause menu is open", joiner.log()),
+                        "the game isn't paused after the second line")
         ok &= check(host.wait_for(r"chat: \* Player 2 went to Wayroom", 60, "log") is not None,
                     "a player with no name is Player 2, and the chat notes their move to another level")
         ok &= check(joiner.wait_for(r"g64coopdx: the host removed you from the game", 120, "log") is not None,
@@ -216,16 +251,17 @@ def round_two(args, work, display):
 
 def round_three(args, work, display):
     """A pack alone: from HOST GAME (PACK, then SOLO under START), and with --try-pack. The game starts at once in the
-    pack's level. Then QUIT on the first page ends the program."""
+    pack's level. Then EXIT on the first page ends the program."""
     ok = True
-    keys = ["a"] + ["down"] * 5 + ["right", "down", "down", "a"]
+    # PACK steps through the packs in the order of their folders: Clones, Flood, then Garib Island.
+    keys = ["down", "a", "a", "down", "down", "right", "right", "right", "down", "down", "a"]
     one = Program(args, work, "three-screen", display, {"G64_LAUNCHER_KEYS": ",".join(keys)}, [])
     two = Program(args, work, "three-try", display, {}, ["--try-pack", "packs/garib-island"])
     try:
         ok &= check(one.wait_for(r"player 1 of 2, level 10,", 90, "log") is not None,
                     "HOST GAME's PACK and SOLO start the pack's level alone")
-        ok &= check(two.wait_for(r"player 1 of 2, level 10,", 90, "log") is not None,
-                    "--try-pack starts the pack's level alone")
+        ok &= check(two.wait_for(r"player 1 of \d+, level 10, .*level editor", 90, "log") is not None,
+                    "--try-pack starts the pack's level alone, in the level editor")
     finally:
         one.stop()
         two.stop()
@@ -239,7 +275,7 @@ def round_three(args, work, display):
     except subprocess.TimeoutExpired:
         code = None
     three.stop()
-    ok &= check(code == 0, "QUIT on the first page ends the program")
+    ok &= check(code == 0, "EXIT on the first page ends the program")
     return ok
 
 
@@ -257,8 +293,8 @@ def screenshot(pid, display):
     return w, h, parts[3]
 
 
-# The glove's box in a 960x720 window, with the glove at its place right of the bars (g64title.c).
-GLOVE_BOX = (780, 140, 920, 270)
+# The glove's box in a 960x720 window, with the glove at its place above the player's panel (g64title.c).
+GLOVE_BOX = (640, 130, 800, 320)
 
 
 def glove_marks(shot):
@@ -316,8 +352,8 @@ def glove_depth(args, work, display):
 
 def controller_erase(args, work, display):
     """A virtual controller's Z takes the last letter away on the NAME bar: two presses make HOSTY into HOS."""
-    # OPTIONS, then NAME is the chosen bar. Z (the left trigger, SDL axis 4) is pushed twice, later.
-    keys = ["down", "down", "a"]
+    # SETTINGS, PLAYER, then NAME is the chosen bar. Z (the left trigger, SDL axis 4) is pushed twice, later.
+    keys = ["down", "down", "down", "a", "a"]
     one = Program(args, work, "four-erase", display,
                   {"G64_LAUNCHER_KEYS": ",".join(keys), "WEEMITT_VIRTUAL_PADS": "1",
                    "WEEMITT_VIRTUAL_AXIS": "0:4:240:250:300:310"}, ["--launcher", "--name", "HOSTY"])
@@ -467,18 +503,20 @@ def hold(env, key, seconds=0.2):
 
 
 def pause_leave(args, work, display):
-    """The pause menu's Leave asks once more: No keeps the game, Yes closes the program."""
+    """The pause menu's Leave asks once more: No keeps the game, Yes closes the program. The game is the level editor
+    (--try-pack): its menu has Invite before Leave."""
     ok = True
     one = Program(args, work, "three-leave", display, {}, ["--try-pack", "packs/garib-island"])
     env = dict(os.environ, DISPLAY=display)
     try:
-        if not check(one.wait_for(r"player 1 of 2, level 10,", 90, "log") is not None, "the pack's level starts"):
+        if not check(one.wait_for(r"player 1 of \d+, level 10,", 90, "log") is not None, "the pack's level starts"):
             return False
         time.sleep(3)
         subprocess.run(["xdotool", "windowfocus", "--sync", window_of(one.proc.pid, display)], env=env)
         time.sleep(0.5)
-        # Start opens the menu; Down three times reaches Leave; A asks; A again answers No (chosen at first).
-        for key in ["Return", "Down", "Down", "Down", "c", "c"]:
+        # Start opens the menu; Down four times reaches Leave, past Invite; A asks; A again answers No (chosen at
+        # first).
+        for key in ["Return", "Down", "Down", "Down", "Down", "c", "c"]:
             hold(env, key)
         time.sleep(2)
         ok &= check(one.proc.poll() is None, "Leave asks first, and No keeps the game")
@@ -549,6 +587,7 @@ def main():
     p.add_argument("--exe", required=True)
     p.add_argument("--lobby", required=True)
     p.add_argument("--keep", action="store_true", help="keep the scratch folder")
+    p.add_argument("--round", type=int, default=0, help="run only this round, 1 to 4")
     args = p.parse_args()
     if not args.rom or not os.path.exists(args.rom):
         print("startscreen: skipped, no ROM (set GLOVER_ROM)")
@@ -559,21 +598,21 @@ def main():
             return
     work = tempfile.mkdtemp(prefix="startscreen-")
     rd, wr = os.pipe()
-    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", "1280x960x24"], pass_fds=(wr,),
+    # Xvfb writes its number to the pipe again each time it resets, and stops when it can't. The pipe stays open
+    # until the test ends, and -noreset keeps it from resetting when the programs leave for a moment.
+    xvfb = subprocess.Popen(["Xvfb", "-noreset", "-displayfd", str(wr), "-screen", "0", "1280x960x24"], pass_fds=(wr,),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.close(wr)
     display = ":" + os.read(rd, 16).decode().strip()
-    os.close(rd)
     lobby = subprocess.Popen([args.lobby], env=dict(os.environ, PORT=str(LOBBY_PORT),
                                                     LOBBY_RELAY_PORT=str(RELAY_PORT)),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ok = True
     try:
         time.sleep(1)
-        ok &= round_one(args, work, display)
-        ok &= round_two(args, work, display)
-        ok &= round_three(args, work, display)
-        ok &= round_four(args, work, display)
+        for number, one in enumerate((round_one, round_two, round_three, round_four), 1):
+            if args.round in (0, number):
+                ok &= one(args, work, display)
     finally:
         lobby.terminate()
         lobby.wait()

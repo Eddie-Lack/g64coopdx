@@ -28,6 +28,15 @@ int menu_is_open(void);
 int menu_takes_keys(void);
 /* Opens the menu, as Escape does. */
 void menu_open(void);
+/* g64coopdx: opens (1) or closes (0) the menu. menu_close_windows closes its windows. */
+void menu_set_open(int open);
+void menu_close_windows(void);
+/* g64coopdx: opens the menu with one of its windows: MENU_WINDOW_ below. */
+enum { MENU_WINDOW_GRAPHICS, MENU_WINDOW_AUDIO, MENU_WINDOW_CONTROLS, MENU_WINDOW_PLAYER };
+void menu_open_window(int which);
+/* g64coopdx: on (1) while solo runs, the menu offers Leave; menu_take_leave is 1 once after the player chose it. */
+void menu_offer_leave(int on);
+int menu_take_leave(void);
 /* Puts the window in full screen (1) or back (0), and keeps the choice in the settings (platform.c). */
 void port_set_fullscreen(int on);
 int port_fullscreen(void);

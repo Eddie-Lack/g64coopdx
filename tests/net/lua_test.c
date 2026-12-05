@@ -61,6 +61,10 @@ int G64PlayerGaribs(int p) {
     return p == 0 ? frames / 10 : -1;
 }
 
+int G64LevelGaribs(void) {
+    return 11;
+}
+
 /* The level's puzzle variables, as the stand-in game keeps them. */
 static int puzzleVars[100];
 
@@ -101,6 +105,90 @@ int G64SpawnPickup(int kind, float x, float y, float z, int duration) {
         return 0;
     }
     pickupsMade++;
+    return 1;
+}
+
+/* The game modes' calls (weemitt's g64mods.c): the stand-in keeps what they set. Player 0's glove dies when it's
+   killed and stays dying; its checkpoint is at (5, 6, 7). The level has four garibs, and the third is taken. */
+static int dying, killed, toStart, exitLock, surfaceKind = -1, cloneAt[64][2];
+static float surfaceY;
+static unsigned garibTint[4] = {0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF};
+int G64KillPlayer(int p) {
+    if (p != 0 || dying) {
+        return 0;
+    }
+    dying = 1;
+    killed++;
+    return 1;
+}
+int G64PlayerDying(int p) {
+    return p == 0 && dying;
+}
+int G64RespawnPlace(int p, float *x, float *y, float *z) {
+    if (p != 0) {
+        return 0;
+    }
+    *x = 5;
+    *y = 6;
+    *z = 7;
+    return 1;
+}
+int G64PlayerToStart(int p) {
+    if (p != 0 || dying) {
+        return 0;
+    }
+    toStart++;
+    return 1;
+}
+int G64FindExit(int type, float *x, float *y, float *z) {
+    if (type != 1) {
+        return 0;
+    }
+    *x = 100;
+    *y = 200;
+    *z = 300;
+    return 1;
+}
+void G64SetExitLock(int on) {
+    exitLock = on;
+}
+void G64SetSurface(int kind, float y) {
+    surfaceKind = kind;
+    surfaceY = y;
+}
+void G64SetClone(int k, int p, int delay) {
+    cloneAt[k][0] = p + 1;
+    cloneAt[k][1] = delay;
+}
+void G64RemoveClone(int k) {
+    cloneAt[k][0] = 0;
+}
+int G64ClonePosition(int k, float *x, float *y, float *z) {
+    if (k < 0 || k >= 64 || cloneAt[k][0] == 0) {
+        return 0;
+    }
+    *x = (float)cloneAt[k][1];
+    *y = 0;
+    *z = (float)k;
+    return 1;
+}
+int G64GaribTotal(void) {
+    return 4;
+}
+int G64GaribState(int k, float *x, float *y, float *z) {
+    if (k < 0 || k >= 4) {
+        return -1;
+    }
+    *x = (float)k * 10;
+    *y = 1;
+    *z = 2;
+    return k != 2;
+}
+int G64TintGarib(int k, unsigned rgb) {
+    if (k < 0 || k >= 4) {
+        return 0;
+    }
+    garibTint[k] = rgb;
     return 1;
 }
 
@@ -484,6 +572,48 @@ int main(void) {
         memset(values, 0, sizeof values);
         G64SetScriptSession(values);
         printf("    without a script: %d requests\n", G64LuaRequests(req, 8));
+    }
+
+    /* The game modes' calls: a kill, a glove that dies, its checkpoint, a new start, the exit and its lock, the
+       surface, clones and garibs. The stand-in game keeps what the script set. */
+    {
+        static const char script[] =
+            "local s = ''\n"
+            "local function add(v) s = s .. tostring2(v) .. ' ' end\n"
+            "function tostring2(v) if v == nil then return 'nil' elseif v == true then return 'yes'\n"
+            "  elseif v == false then return 'no' else return '' .. v end end\n"
+            "add(game.dying(0)); add(game.kill(0)); add(game.kill(0)); add(game.dying(0)); add(game.dying(3))\n"
+            "add(game.kill(3)); add(game.to_start(0)); add(game.to_start(3))\n"
+            "local x, y, z = game.checkpoint(0); add(x); add(y); add(z); add(game.checkpoint(3))\n"
+            "x, y, z = game.exit_pos(); add(x); add(y); add(z)\n"
+            "game.lock_exit(true)\n"
+            "game.set_surface('lava', -250.5)\n"
+            "game.clone(4, 0, 30); game.clone(63, 2, 599); game.clone(63)\n"
+            "add(game.clone_pos(4)); add(game.clone_pos(63)); add(game.clone_pos(0))\n"
+            "add(game.garib_count())\n"
+            "for k = 0, 4 do local gx, gy, gz, here = game.garib(k); add(gx); add(here) end\n"
+            "add(game.tint_garib(1, 0xC040FF)); add(game.tint_garib(9, 0))\n"
+            "game.log(s)\n"
+            "game.log((pcall(game.kill, 16) or pcall(game.set_surface, 'mud', 0) or pcall(game.set_surface, 'water') or\n"
+            "          pcall(game.set_surface, 'water', 1e6) or pcall(game.clone, 64, 0, 10) or\n"
+            "          pcall(game.clone, 0, 0, 0) or pcall(game.clone, 0, 0, 600) or pcall(game.clone, 0, 16, 10) or\n"
+            "          pcall(game.clone_pos, -1) or pcall(game.garib, -1) or pcall(game.garib, 10000) or\n"
+            "          pcall(game.tint_garib, 0, 0x1000000) or pcall(game.tint_garib, 0, -1) or\n"
+            "          pcall(game.lock_exit)) and 'ALLOWED' or 'refused')\n";
+        printf("calls for game modes\n");
+        frames = 0;
+        G64LuaLoad(script, (unsigned int)strlen(script));
+        printf("    killed %d, to start %d, exit lock %d, surface %d at %.1f, clone 4: player %d after %d, "
+               "clone 63: %d, garib 1's color %06X\n",
+               killed, toStart, exitLock, surfaceKind, surfaceY, cloneAt[4][0] - 1, cloneAt[4][1], cloneAt[63][0],
+               garibTint[1]);
+        if (!G64LuaActive() || killed != 1 || toStart != 0 || exitLock != 1 || surfaceKind != 2 ||
+            surfaceY != -250.5f || cloneAt[4][0] != 1 || cloneAt[4][1] != 30 || cloneAt[63][0] != 0 ||
+            garibTint[1] != 0xC040FF) {
+            printf("FAIL calls for game modes\n");
+            failed++;
+        }
+        G64LuaReset();
     }
 
     printf("%s: %d failures\n", failed ? "FAIL" : "ok", failed);

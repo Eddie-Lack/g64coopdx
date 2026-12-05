@@ -11,6 +11,7 @@ PORT_C_BEGIN
 #include "debris.h"
 #include "game.h"
 #include "g64players.h"
+#include "g64mods.h"
 #include "overlay.h"
 #include "platform.h"
 #include "banks.h"
@@ -89,6 +90,9 @@ void InitDisplayLists(void);
 void SetRenderMode(void);
 /* g64coopdx: the start screen (g64title.c) and the depth clear for it (main.c). */
 s32 G64TitleDepth(Actor *a);
+s32 G64TitleOutline(Actor *a);
+s32 G64TitleOver(void);
+void G64TitlePanelsDraw(void);
 void G64ClearDepth(void);
 void SetupViewing(void);
 void ApplyGlobalTransformations(void);
@@ -325,6 +329,10 @@ void CreateObjects(void) {
         gDPSetFogColor(glistp++, fog.r, fog.g, fog.b, 255);
         gSPFogPosition(glistp++, fog.min, fog.max);
     }
+    /* g64coopdx: the start screen over a level (G64TitleOver) draws only its bars, glove and ball. */
+    if (G64TitleOver()) {
+        goto foreground;
+    }
     for (ptr = distList.head.distNext; ptr != &distList.head; ptr = ptr->distNext) {
         if (!(ptr->inst->obj->flags & 2) && !(ptr->inst->obj->flags & 0x80)) {
             if (!(ptr->inst->obj->flags & 8)) {
@@ -389,8 +397,11 @@ void CreateObjects(void) {
         DrawFootprints();
         UpdateLightning();
         DrawBlurs();
+        /* g64coopdx: a script's surface over the level (g64mods.c). */
+        G64ModsDrawSurface();
         mirrorTextures = 0;
     }
+foreground:
     ClearViewing();
     noClip = 1;
     SetRenderMode();
@@ -410,6 +421,10 @@ void CreateObjects(void) {
     }
     if (UseZMode) {
         UseZMode = 0;
+    }
+    /* g64coopdx: the start screen's panels, over a level (g64title.c). */
+    if (G64TitleOver()) {
+        G64TitlePanelsDraw();
     }
     CleanupAndSendDisplayList(0, 0);
     EndTimer(3);
@@ -508,10 +523,23 @@ void DrawActor(Actor *ptr) {
             glistp->words.w1 = texTo[t];
             glistp++;
         }
+        /* g64coopdx: the start screen's bars get a black outline in the renderer (gfx_dl.c). The first word's low
+           bits are 4; a second word of 1 starts the outlined part and 0 ends it. */
+        s32 outline = G64TitleOutline(ptr);
+        if (outline) {
+            glistp->words.w0 = 0xC0000004;
+            glistp->words.w1 = 1;
+            glistp++;
+        }
         if (model != NULL) {
             TransformAndDrawObject(model, modelTime, 0, 0);
         } else if (ptr->inst->obj != NULL) {
             TransformAndDrawObject(ptr->inst->obj, animTime, 0, 0);
+        }
+        if (outline) {
+            glistp->words.w0 = 0xC0000004;
+            glistp->words.w1 = 0;
+            glistp++;
         }
         if (textures) {
             glistp->words.w0 = 0xC0000003;

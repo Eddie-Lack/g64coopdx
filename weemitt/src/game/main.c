@@ -6,6 +6,8 @@ PORT_C_BEGIN
 #include "nnsched.h"
 #include "game.h"
 #include "g64players.h"
+#include "g64forge.h"
+#include "g64mods.h"
 #include "soundtable.h"
 #include "camera.h"
 #include "maths.h"
@@ -152,6 +154,7 @@ extern PTR32(Gfx) overlay_dl_next;
 extern Gfx overlay_dl[];
 extern Gfx overlay_dl2[];
 Gfx *G64TitleTextStart(s32 buffer);
+s32 G64TitleOver(void);
 extern s32 dispFrameCount;
 extern Dynamic dynamic[2];
 extern MESG32 tlistPointers[2][10];
@@ -827,6 +830,8 @@ void GraphicsStep(void) {
 
     /* g64coopdx: the other players' gloves and balls are drawn as proxies (g64players.c). */
     G64UpdateProxies();
+    /* A script's clones of gloves (g64mods.c). */
+    G64ModsProxies();
     if (!gfxTasks) {
         if (codeDrawingRequest == 1) {
             gfxIsDrawing = 1;
@@ -887,7 +892,10 @@ void GraphicsStep(void) {
     }
     InitDisplayLists();
     ClearZBuffer();
-    ClearFrameBuffer();
+    /* g64coopdx: the start screen over a level (G64TitleOver) keeps the level's picture. */
+    if (!G64TitleOver()) {
+        ClearFrameBuffer();
+    }
     CleanupAndSendDisplayList(0, 0);
     if (gfxIsDrawing || onlyDrawBackdrops) {
         EndTimer(1);
@@ -903,7 +911,9 @@ void GraphicsStep(void) {
         if (port_draw_mark_hook != NULL) {
             port_draw_mark_hook(PORT_DRAW_SKY, NULL);
         }
-        PrintBackdrops();
+        if (!G64TitleOver()) {
+            PrintBackdrops();
+        }
         CleanupAndSendDisplayList(1, 0);
         EndTimer(1);
         if (!onlyDrawBackdrops) {
@@ -1066,7 +1076,9 @@ void MainGameLoop(void) {
         EndTimer(0);
         UpdateFootprints();
     }
-    if (GameBeingPlayed() && !gamePaused) {
+    /* g64coopdx: a player in the Forge's edit mode has no part of the frame (g64forge.h). The test is always true
+       when nobody has used the Forge. */
+    if (GameBeingPlayed() && !gamePaused && !G64ForgeGlobalsParked()) {
         StartTimer(0, "Main");
         /* The logic that reads these two hit flags runs in ticks. A hit in any update of an original frame stays
            set until the first update of the next frame. */
@@ -1102,7 +1114,7 @@ void MainGameLoop(void) {
     soundtable_set_owner(g64Member[0]);
     if (!gamePaused) {
         if (GameBeingPlayed()) {
-            if (gameInfo.mode != 5) {
+            if (gameInfo.mode != 5 && !G64ForgeGlobalsParked()) {
                 ProcessInput();
                 BallworldInputFrame();
                 UpdateActorPositionDependencies();

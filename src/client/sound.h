@@ -37,6 +37,9 @@ void g64_sound_free(g64_sound *s);
 void g64_sound_reset(g64_sound *s);
 /* One window frame, with the local game in the engine (rb_engine_game_enter) and the local player's number. */
 void g64_sound_update(g64_sound *s, int me);
+/* The listener's place and the way it looks (the angle of its look about the vertical axis, as the game's camera has
+   it), for a camera that is this machine's own: the Forge's edit camera. NULL gives the game's camera again. */
+void g64_sound_set_listener(g64_sound *s, const float *pos, float yaw);
 /* For tests: every sound with a place is audible, wherever the camera is. */
 void g64_sound_test_all_audible(g64_sound *s, int on);
 /* For tests: the one-shots started so far, and the one-shots stopped so far because a rollback took them back. */

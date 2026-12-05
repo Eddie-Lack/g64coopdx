@@ -21,6 +21,8 @@ values from level to level, and work with the level's puzzles. More comes later.
         -- ...
       end
 
+- A pack may be a script alone, with no level of its own: its `pack.txt` names no level, and it has no `level.lev`
+  ([discovery/level-pack.md](discovery/level-pack.md)). Its script plays in the game's own levels.
 - The script's text runs once when a game starts, before its first frame.
 - If the script has a function `on_frame`, the game calls it once a frame, before the game's own step. The game
   runs 20 frames a second.
@@ -54,6 +56,7 @@ The table `game`, and two functions of `math`:
 | `game.ball_pos(p)` | the place of player `p`'s ball: three numbers `x, y, z` |
 | `game.ball_type(p)` | the kind of player `p`'s ball, as the game numbers it |
 | `game.garibs(p)`, `game.health(p)`, `game.lives(p)` | player `p`'s garibs, health and lives |
+| `game.level_garibs()` | the garibs that the level holds, as the game's own count shows them after the slash. A Forge edit that adds or deletes a garib changes it |
 | `game.hurt(p)` | hurts player `p`'s glove by one point, by the game's own rules: a glove that was just hurt isn't hurt again, and a glove at its last point dies |
 | `game.set_health(p, n)` | sets player `p`'s health to `n`, 1 to 3 |
 | `game.add_life(p)` | gives player `p` one more life, as an extra life does, with its sound. A player keeps at most 99 lives |
@@ -69,6 +72,30 @@ The table `game`, and two functions of `math`:
 
 A call that asks about a player gives nothing (`nil`) when that player isn't in this level. A call that acts on
 such a player does nothing.
+
+### Calls for game modes
+
+These calls make game modes such as the packs Flood and Clones (`packs/flood`, `packs/clones`). What they set is part
+of the game's state: every machine has the same, and a rollback takes it back.
+
+| Call | What it gives or does |
+| --- | --- |
+| `game.kill(p)` | kills player `p`'s glove, as a fall does: the player goes back to their checkpoint. Gives `true` when the glove died now, and `false` when it can't die now: it is dying already, parked in edit mode, or held by a cameo or a tip |
+| `game.dying(p)` | `true` from the death until the glove is back at its checkpoint |
+| `game.checkpoint(p)` | the place where player `p` comes back after a death: three numbers `x, y, z` |
+| `game.to_start(p)` | sends player `p` back to the level's start: the player's checkpoints are forgotten, and the glove goes to the first one. Gives `true` when it did |
+| `game.exit_pos()` | the place of the level's exit: three numbers, or nothing in a level without one |
+| `game.lock_exit(on)` | with `true`, the level's exits take no player. `false` opens them again |
+| `game.set_surface(kind, y)` | draws a flat surface over the whole level at height `y`: `"water"` or `"lava"`. `game.set_surface("none")` takes it away. It is only a picture: what it does to a glove is the script's |
+| `game.clone(k, p, frames)` | makes clone `k`, 0 to 63: a dark copy of player `p`'s glove that follows the glove's path, `frames` behind, 1 to 599. It follows the path from the frame it is made, and shows once the glove has gone on for that many frames |
+| `game.clone(k)` | removes clone `k` |
+| `game.clone_pos(k)` | the place of clone `k`: three numbers, or nothing while it doesn't show |
+| `game.garib_count()` | the number of the level's ordinary garibs, those taken too. Extra lives aren't counted |
+| `game.garib(k)` | garib `k`, from 0: its place, three numbers, then `true` when a glove can take it now. Gives `false` for one that is taken, or not out yet, and nothing when there is no garib `k` |
+| `game.tint_garib(k, color)` | colors garib `k`. The color is `0xRRGGBB`. The game multiplies it into the garib's picture, which is red and yellow, and adds three quarters of the color's blue. `0xB040FF` makes a purple garib, and `0xFFFFFF` gives it its own colors back. Gives `true` when there is such a garib |
+
+The garibs are numbered in the order of the level's own lists. The numbers stay the same while the level runs: a
+garib taken keeps its number. A Forge edit that adds or deletes a garib changes them.
 
 A script can't change garibs. It can give lives (`game.add_life`); the game carries them from level to level as it
 does lives from an extra life.

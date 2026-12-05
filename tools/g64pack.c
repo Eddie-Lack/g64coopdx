@@ -1,9 +1,10 @@
 /* g64pack: makes and checks level packs (docs/discovery/level-pack.md). A pack is a folder with pack.txt, level.lev
- * and, if wanted, script.lua and models.bin. The level file comes from Glovebox, the level editor: either the .lev
+ * and, if wanted, script.lua and models.bin. A pack of a script alone has pack.txt with no level and script.lua. The level file comes from Glovebox, the level editor: either the .lev
  * file that its ".lev" button saves, or a ROM that it built, from which this tool takes one level's file. models.bin
  * comes from Glovebox too (docs/discovery/model-banks.md).
  *
  *   g64pack make DIR --name NAME --level N (--lev FILE | --rom ROM) [--script FILE] [--models FILE]
+ *   g64pack make DIR --name NAME --script FILE
  *   g64pack check DIR [--rom ROM]
  *   g64pack levels
  *
@@ -127,9 +128,13 @@ static void print_pack(const char *dir, const g64_pack *p) {
     int i;
     printf("pack: %s\n", dir);
     printf("name: %s\n", p->name);
-    printf("level: %d (%s)\n", p->level, g64_level_name(p->level));
-    printf("level file: %lu bytes\n", (unsigned long)p->levSize);
-    {
+    if (p->lev == NULL) {
+        printf("level: none, a script for the game's own levels\n");
+    } else {
+        printf("level: %d (%s)\n", p->level, g64_level_name(p->level));
+        printf("level file: %lu bytes\n", (unsigned long)p->levSize);
+    }
+    if (p->lev != NULL) {
         /* The structure check doesn't stop a pack yet: it has been compared with the game's parser on the game's
            own levels only. It tells the pack's maker what the game may read wrongly. */
         size_t at = 0;
@@ -224,7 +229,7 @@ static int check(const char *dir, const char *romPath) {
     } else {
         int level = -1, objects = 0;
         print_pack(dir, &p);
-        if (rom != NULL) {
+        if (rom != NULL && p.lev != NULL) {
             level = g64_pack_rom_level(&p, rom, romSize);
             if (level >= 0) {
                 printf("the ROM's rules: the level file is level %d of the ROM\n", level);
@@ -233,6 +238,9 @@ static int check(const char *dir, const char *romPath) {
             }
             objects = check_objects(&p, rom, romSize);
             r |= objects;
+            /* A level file made from one of the ROM's levels, as the Forge saves one, is not sent either. */
+            if (level < 0)
+                level = g64_pack_rom_derived(&p, rom, romSize);
         }
         /* A pack whose level file fails the check for its structure isn't played at all (below). A host sends a
            pack to players who lack it only when it passes the check for packs from other players
@@ -240,7 +248,9 @@ static int check(const char *dir, const char *romPath) {
            send a level file that is a copy of one of the ROM's levels, or models that fail the ROM's rules. With a
            ROM, a pack whose models fail those rules didn't load. A host whose pack fails the rule for the level's
            object ids, or the rule for the retail object banks' sprites, stops its session before the offer. */
-        if (g64_pack_check_strict(&p, NULL) != NULL) {
+        if (p.lev == NULL) {
+            printf("from the host: players can download this pack when they join\n");
+        } else if (g64_pack_check_strict(&p, NULL) != NULL) {
             printf("from the host: not sent, the level file's structure has a warning\n");
         } else if (level >= 0) {
             printf("from the host: not sent, the level file is one of the ROM's; every player needs the folder\n");
@@ -265,7 +275,7 @@ static int check(const char *dir, const char *romPath) {
             }
         }
         /* The online program doesn't start with such a pack (netplay_set_pack). */
-        if (g64_pack_check_strict(&p, NULL) != NULL) {
+        if (p.lev != NULL && g64_pack_check_strict(&p, NULL) != NULL) {
             r = fail("the pack's level file doesn't pass the check", g64_pack_check_strict(&p, NULL));
         }
         g64_pack_free(&p);
@@ -282,7 +292,7 @@ static int make(int argc, char **argv) {
     size_t levSize = 0, scriptSize = 0, romSize = 0, modelsSize = 0, at = 0;
     char manifest[G64_PACK_MANIFEST_MAX];
     g64_pack parsed;
-    int level = -1, i, n, r = 1;
+    int level = -1, i, n, r = 1, scriptOnly;
     for (i = 0; i < argc; i++) {
         const char *a = argv[i], **to = NULL;
         if (strcmp(a, "--name") == 0) {
@@ -318,18 +328,25 @@ static int make(int argc, char **argv) {
         }
         *to = argv[++i];
     }
-    if (dir == NULL || name == NULL || level < 0 || (levPath == NULL) == (romPath == NULL)) {
+    /* A pack of a script alone: no level, no level file and no models. */
+    scriptOnly = level < 0 && levPath == NULL && romPath == NULL && modelsPath == NULL && scriptPath != NULL;
+    if (dir == NULL || name == NULL || (!scriptOnly && (level < 0 || (levPath == NULL) == (romPath == NULL)))) {
         return fail("usage: g64pack make DIR --name NAME --level N (--lev FILE | --rom ROM) [--script FILE] "
-                    "[--models FILE]",
+                    "[--models FILE], or g64pack make DIR --name NAME --script FILE",
                     NULL);
     }
     /* The manifest goes through the game's own reader, which holds the rules for a name. */
-    n = snprintf(manifest, sizeof manifest, "format=1\nname=%s\nlevel=%d\n", name, level);
+    if (scriptOnly)
+        n = snprintf(manifest, sizeof manifest, "format=1\nname=%s\n", name);
+    else
+        n = snprintf(manifest, sizeof manifest, "format=1\nname=%s\nlevel=%d\n", name, level);
     if (n < 0 || n >= (int)sizeof manifest ||
         g64_pack_parse_manifest((const uint8_t *)manifest, (size_t)n, &parsed) != 0) {
         return fail("a pack's name has 1 to 32 characters of plain ASCII", name);
     }
-    if (levPath != NULL) {
+    if (scriptOnly) {
+        /* No level file. */
+    } else if (levPath != NULL) {
         lev = read_file(levPath, G64_PACK_LEVEL_MAX, &levSize);
         if (lev == NULL) {
             return fail("can't read the level file, or it is empty or larger than 1 MB", levPath);
@@ -360,7 +377,7 @@ static int make(int argc, char **argv) {
             return fail(why, romPath);
         }
     }
-    if (g64_pack_check_level(lev, levSize) != 0) {
+    if (!scriptOnly && g64_pack_check_level(lev, levSize) != 0) {
         fail("this isn't a level file: it doesn't start with its own size", levPath ? levPath : romPath);
         goto done;
     }
@@ -406,13 +423,18 @@ static int make(int argc, char **argv) {
         fail("the folder already holds a script.lua: remove it, or name a script with --script", dir);
         goto done;
     }
+    /* And a level.lev for a pack of a script alone. */
+    if (scriptOnly && file_exists(dir, "level.lev")) {
+        fail("the folder already holds a level.lev: remove it, or name the level with --level", dir);
+        goto done;
+    }
     /* The same for models.bin. */
     if (modelsPath == NULL && file_exists(dir, "models.bin")) {
         fail("the folder already holds a models.bin: remove it, or name the models with --models", dir);
         goto done;
     }
     if (write_file(dir, "pack.txt", (const unsigned char *)manifest, (size_t)n) != 0 ||
-        write_file(dir, "level.lev", lev, levSize) != 0 ||
+        (lev != NULL && write_file(dir, "level.lev", lev, levSize) != 0) ||
         (script != NULL && write_file(dir, "script.lua", script, scriptSize) != 0) ||
         (models != NULL && write_file(dir, "models.bin", models, modelsSize) != 0)) {
         fail("can't write the pack's files", dir);
@@ -463,6 +485,8 @@ int main(int argc, char **argv) {
                     "      writes a pack into the folder DIR. The level comes from a .lev file that Glovebox saved,\n"
                     "      or from level N of a ROM that Glovebox built. The models come from a models.bin that\n"
                     "      Glovebox wrote.\n"
+                    "  g64pack make DIR --name NAME --script FILE\n"
+                    "      writes a pack of a script alone, which plays in the game's own levels.\n"
                     "  g64pack check DIR [--rom ROM]\n"
                     "      reads a pack as the game does, and prints its name, level, models and id. With your ROM,\n"
                     "      it also checks that the pack holds none of the ROM's levels, models or pictures.\n"

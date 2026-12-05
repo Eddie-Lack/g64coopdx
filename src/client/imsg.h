@@ -21,10 +21,11 @@
 /* The session's values for scripts: G64_SCRIPT_KEYS whole numbers of 32 bits (docs/scripts.md). */
 #define G64_SCRIPT_KEYS 16
 /* A move's bytes before the colors, and with them: two colors (u32) for each of 16 players, then the scripts'
-   values (u32 each). */
+   values (u32 each), then the session's cheats: the held ones (u32) and whether everyone may use them (u8). */
 #define G64_MOVE_HEAD 23
 #define G64_MOVE_VALUES (G64_MOVE_HEAD + 16 * 8)
-#define G64_MOVE_SIZE (G64_MOVE_VALUES + G64_SCRIPT_KEYS * 4)
+#define G64_MOVE_CHEATS (G64_MOVE_VALUES + G64_SCRIPT_KEYS * 4)
+#define G64_MOVE_SIZE (G64_MOVE_CHEATS + 5)
 #define G64_READY_SIZE 2
 #define G64_LOG_HEAD 9
 #define G64_LOGACK_SIZE 10
@@ -55,7 +56,18 @@ typedef struct {
     uint32_t colors[16][2];
     /* The session's values for scripts at the instance's start (G64_EVENT_SCRIPT). */
     uint32_t values[G64_SCRIPT_KEYS];
+    /* The session's cheat state at the instance's start (cheats.h, G64_CHEAT_STATE). */
+    uint32_t cheats;
+    uint8_t cheats_open;
 } g64_move;
+
+/* The world a level belongs to (weemitt's enum World): 0, the hub's, for the levels 0 to 9 and for the scenes from
+   42 on; 1 to 6 for the levels of Atlantis to Space. An instance that starts in a level has this world, as the
+   instance that a door of the world leads to has. */
+int g64_level_world(int level);
+/* The session's progress at its start, for a game that starts in level: none, or for a later stage of the hub
+   (levels 1 to 7) a hub that has come that far. Every machine works it out the same. */
+void g64_start_progress(int level, g64_progress *out);
 
 /* The parsers (also the fuzz targets' way in). Each returns 0, or -1 for a malformed message. */
 int g64_parse_move(const uint8_t *d, size_t len, g64_move *out);

@@ -12,7 +12,11 @@
    The camera turns with the C buttons, as the controller turns it (camera.c, PlayerSpinCamera). The game then keeps
    its own collision and walls stop the camera. A held C button turns it at the game's own speed; the mouse presses
    the button in some frames and not others, so slower motion gives a slower turn. C-right moves the camera to its
-   right, which turns the view to the left. */
+   right, which turns the view to the left.
+
+   The wheel presses C-down, as the controller steps the camera's distance (camera.c). C-down goes round three steps,
+   so a notch toward a step can take one press or two. The wheel stops at the nearest and the farthest step. Each
+   press is one frame of C-down and one frame without it: the game acts on a new press only. */
 #include "mouselook.h"
 
 void ml_reset(MouseLook *m) {
@@ -27,6 +31,10 @@ void ml_reset(MouseLook *m) {
     m->lobWait = 0;
     m->tapLeft = 0;
     m->turn = 0;
+    m->zoomLeft = 0;
+    m->zoomWant = 0;
+    m->zoomDown = 0;
+    m->zoomQuiet = ML_ZOOM_SETTLE;
 }
 
 int ml_clamp_sensitivity(int s) {
@@ -54,6 +62,32 @@ void ml_button(MouseLook *m, int button, int down) {
     m->down[button] = down != 0;
     if (down)
         m->clicked[button] = 1;
+}
+
+void ml_wheel(MouseLook *m, int notches, int step, const int order[ML_ZOOM_STEPS], int usable) {
+    int base, at, to, k, presses;
+    if (!usable || notches == 0 || step < 0 || step >= ML_ZOOM_STEPS)
+        return;
+    /* While presses are owed, or the game may not show the last one yet, the wheel counts from where they lead. */
+    base = m->zoomLeft > 0 || m->zoomQuiet < ML_ZOOM_SETTLE ? m->zoomWant : step;
+    at = -1;
+    for (k = 0; k < ML_ZOOM_STEPS; k++)
+        if (order[k] == base)
+            at = k;
+    if (at < 0)
+        return;
+    to = at - notches;
+    if (to < 0)
+        to = 0;
+    if (to > ML_ZOOM_STEPS - 1)
+        to = ML_ZOOM_STEPS - 1;
+    if (order[to] < 0 || order[to] >= ML_ZOOM_STEPS)
+        return;
+    presses = (order[to] - base + ML_ZOOM_STEPS) % ML_ZOOM_STEPS;
+    if (presses == 0 || m->zoomLeft + presses > ML_ZOOM_QUEUE)
+        return;
+    m->zoomLeft += presses;
+    m->zoomWant = order[to];
 }
 
 unsigned short ml_step(MouseLook *m, int holdsBall, int plain) {
@@ -104,6 +138,21 @@ unsigned short ml_step(MouseLook *m, int holdsBall, int plain) {
     if (m->tapLeft > 0) {
         m->tapLeft--;
         out |= ML_BTN_A;
+    }
+
+    /* The wheel's presses: one frame of C-down, then one without. */
+    if (m->zoomQuiet < ML_ZOOM_SETTLE)
+        m->zoomQuiet++;
+    if (plain) {
+        m->zoomLeft = 0;
+        m->zoomDown = 0;
+    } else if (m->zoomDown) {
+        m->zoomDown = 0;
+    } else if (m->zoomLeft > 0) {
+        m->zoomLeft--;
+        m->zoomDown = 1;
+        m->zoomQuiet = 0;
+        out |= ML_BTN_CDOWN;
     }
 
     if (plain) {

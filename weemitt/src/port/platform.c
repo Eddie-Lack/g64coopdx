@@ -34,6 +34,7 @@ int engine_load(struct Engine *e, const void *buffer);
 #endif
 #include "settings.h"
 #include "mouselook.h"
+#include "u8file.h"
 
 #ifdef PORT_STUDIO
 /* g64coopdx: the developer tools and the studio's tools are off in the online program (menu.h). */
@@ -60,7 +61,10 @@ typedef struct Options {
     const char *netName;     /* g64coopdx: --name NAME (this player's name in the online game) */
     const char *netPublic;   /* g64coopdx: --public TITLE (the host lists its room on the relay, with this title) */
     int netStartAlone;       /* g64coopdx: --start-alone (the host starts at once; the others join the running game) */
-    int netTryPack;          /* g64coopdx: --try-pack DIR (the pack's level alone, at once, without the relay) */
+    int netTryPack;          /* g64coopdx: --try-pack DIR (the level editor with the pack, at once) */
+    int netEditLevel;        /* g64coopdx: --edit-level N (the level editor in level N), or -1 */
+    int netCanvas;           /* g64coopdx: --canvas (the level editor on the canvas) */
+    int netStartLevel;       /* g64coopdx: --start-level N (the level the host starts the game in), or -1 */
     int netOtherArgs;        /* g64coopdx: an option other than the online settings and --rom was given */
     int netOnlineHost;       /* g64coopdx: --online-host (through the relay) */
     const char *netRoom;     /* g64coopdx: --online-join CODE */
@@ -193,7 +197,7 @@ static void die(const char *fmt, const char *arg) {
 /* ---- The ROM. The game wants big-endian (.z64) byte order; .v64 swaps each pair of bytes and .n64 each word. */
 
 static void load_rom(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = u8_fopen(path, "rb");
     long size;
     unsigned char *rom;
     char err[256];
@@ -243,13 +247,13 @@ static const char *find_rom(void) {
     for (i = 0; names[i]; i++) {
         if (base) {
             snprintf(buf, sizeof(buf), "%s%s", base, names[i]);
-            if ((f = fopen(buf, "rb")) != NULL) {
+            if ((f = u8_fopen(buf, "rb")) != NULL) {
                 fclose(f);
                 SDL_free(base);
                 return buf;
             }
         }
-        if ((f = fopen(names[i], "rb")) != NULL) {
+        if ((f = u8_fopen(names[i], "rb")) != NULL) {
             fclose(f);
             if (base) {
                 SDL_free(base);
@@ -276,7 +280,7 @@ static void copy_first_settings(const char *path) {
     char buf[4096];
     size_t n;
 
-    if (strcmp(PORT_PREF_ORG, "weemitt") == 0 || (in = fopen(path, "rb")) != NULL) {
+    if (strcmp(PORT_PREF_ORG, "weemitt") == 0 || (in = u8_fopen(path, "rb")) != NULL) {
         if (strcmp(PORT_PREF_ORG, "weemitt") != 0) {
             fclose(in);
         }
@@ -288,11 +292,11 @@ static void copy_first_settings(const char *path) {
     }
     snprintf(from, sizeof(from), "%ssettings.ini", weemitt);
     SDL_free(weemitt);
-    in = fopen(from, "rb");
+    in = u8_fopen(from, "rb");
     if (in == NULL) {
         return;
     }
-    out = fopen(path, "wb");
+    out = u8_fopen(path, "wb");
     if (out != NULL) {
         while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
             fwrite(buf, 1, n, out);
@@ -306,7 +310,7 @@ static void copy_first_settings(const char *path) {
    has; the rest stays as it was. The game checks the result: a wrong cartridge id makes a new save, and a file
    whose checksum is wrong becomes empty (CheckCRC in eeprom.c). */
 static void read_save(void) {
-    FILE *f = fopen(savePath, "rb");
+    FILE *f = u8_fopen(savePath, "rb");
 
     if (f != NULL) {
         if (fread(port_eeprom, 1, sizeof(port_eeprom), f) != sizeof(port_eeprom)) {
@@ -339,16 +343,12 @@ static int soloBackup;
    eeprom-solo.bin, or the file that --save names. Its second file is CHOSIS (g64solo.c), and the game writes all
    its files at once, so solo never writes another save file. The EEPROM starts empty, as at power-on, and then
    reads the file. */
+static void solo_save_path(char *out, size_t size);
 static void load_solo_save(void) {
     port_save_ballworld = port_get_ballworld();
     port_save_locked = 0;
     if (opt.savePath == NULL) {
-        char *pref = SDL_GetPrefPath(PORT_PREF_ORG, PORT_PREF_APP);
-        snprintf(savePath, sizeof(savePath), port_get_ballworld() ? "%seeprom-solo-ballworld.bin" : "%seeprom-solo.bin",
-                 pref ? pref : "");
-        if (pref) {
-            SDL_free(pref);
-        }
+        solo_save_path(savePath, sizeof(savePath));
     }
     memset(port_eeprom, 0, sizeof(port_eeprom));
     read_save();
@@ -357,69 +357,120 @@ static void load_solo_save(void) {
 }
 #endif
 
-#ifdef _WIN32
-/* From kernel32. windows.h itself is not included: its names clash with this file's (mouse_event). */
-__declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to, unsigned long flags);
-#define MOVEFILE_REPLACE_EXISTING 0x1
-#define MOVEFILE_WRITE_THROUGH 0x8
-#endif
-
-/* Writes the EEPROM to the save file. It writes a new file next to it first and then puts that file in its place.
-   A write that fails leaves the old file as it was. */
-static void write_save(void) {
+/* Writes the 512 bytes of data to the save file at path. It writes a new file next to it first and then puts that
+   file in its place. A write that fails leaves the old file as it was. With *backup set, the write first keeps the
+   file as it was, as path.bak, when the write changes it, and clears *backup. */
+static void write_save_bytes(const char *path, const unsigned char *data, int *backup) {
     FILE *f;
     char tmp[1100];
     int ok;
 
-    port_eeprom_dirty = 0;
-    if (opt.headlessFrames || port_save_locked) {
-        return;
-    }
-    snprintf(tmp, sizeof(tmp), "%s.tmp", savePath);
-    f = fopen(tmp, "wb");
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    f = u8_fopen(tmp, "wb");
     if (f == NULL) {
         plog_printf("weemitt: cannot write the save file %s", tmp);
         return;
     }
-    ok = fwrite(port_eeprom, 1, sizeof(port_eeprom), f) == sizeof(port_eeprom);
+    ok = fwrite(data, 1, sizeof(port_eeprom), f) == sizeof(port_eeprom);
     ok = fclose(f) == 0 && ok;
     if (!ok) {
         plog_printf("weemitt: cannot write the save file %s", tmp);
-        remove(tmp);
+        u8_remove(tmp);
         return;
     }
-    if (soloBackup) {
-        /* The file as it was before this run's first write, when the write changes it (soloBackup). */
+    if (*backup) {
+        /* The file as it was before this run's first write, when the write changes it. */
         unsigned char old[sizeof(port_eeprom)];
         size_t n = 0;
         char bak[1100];
 
-        soloBackup = 0;
-        f = fopen(savePath, "rb");
+        *backup = 0;
+        f = u8_fopen(path, "rb");
         if (f != NULL) {
             n = fread(old, 1, sizeof(old), f);
             fclose(f);
         }
-        if (n > 0 && (n != sizeof(old) || memcmp(old, port_eeprom, sizeof(old)) != 0)) {
-            snprintf(bak, sizeof(bak), "%s.bak", savePath);
-            f = fopen(bak, "wb");
+        if (n > 0 && (n != sizeof(old) || memcmp(old, data, sizeof(old)) != 0)) {
+            snprintf(bak, sizeof(bak), "%s.bak", path);
+            f = u8_fopen(bak, "wb");
             if (f != NULL) {
                 fwrite(old, 1, n, f);
                 fclose(f);
             }
         }
     }
-#ifdef _WIN32
-    /* Windows's rename does not replace a file. MoveFileEx does, in one step. */
-    ok = MoveFileExA(tmp, savePath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    ok = rename(tmp, savePath) == 0;
-#endif
+    /* Windows's rename does not replace a file. u8_replace does, in one step. */
+    ok = u8_replace(tmp, path) == 0;
     if (!ok) {
-        plog_printf("weemitt: cannot replace the save file %s", savePath);
-        remove(tmp);
+        plog_printf("weemitt: cannot replace the save file %s", path);
+        u8_remove(tmp);
     }
 }
+
+static void write_save(void) {
+    port_eeprom_dirty = 0;
+    if (opt.headlessFrames || port_save_locked) {
+        return;
+    }
+    write_save_bytes(savePath, port_eeprom, &soloBackup);
+}
+
+#ifdef PORT_STUDIO
+/* g64coopdx: the path of solo's save file, as load_solo_save names it. */
+static void solo_save_path(char *out, size_t size) {
+    if (opt.savePath != NULL) {
+        snprintf(out, size, "%s", opt.savePath);
+    } else {
+        char *pref = SDL_GetPrefPath(PORT_PREF_ORG, PORT_PREF_APP);
+        snprintf(out, size, port_get_ballworld() ? "%seeprom-solo-ballworld.bin" : "%seeprom-solo.bin", pref ? pref : "");
+        if (pref) {
+            SDL_free(pref);
+        }
+    }
+}
+
+/* g64coopdx: solo's save file for Singleplayer's LEVEL SELECT and CHEATS (src/client/soloslots.h), which read it and
+   write a file's progress back to it while solo isn't running. Reads up to 512 bytes into out and returns how many.
+   The path is the one of this read: an online game turns the ball world off, and the writes after the read go to the
+   file that was read. */
+static char slotsPath[1024];
+
+static int read_slots(unsigned char *out) {
+    FILE *f;
+    size_t n = 0;
+
+    f = slotsPath[0] ? u8_fopen(slotsPath, "rb") : NULL;
+    if (f != NULL) {
+        n = fread(out, 1, sizeof(port_eeprom), f);
+        fclose(f);
+    }
+    return (int)n;
+}
+
+int port_solo_save_read(unsigned char *out) {
+    solo_save_path(slotsPath, sizeof(slotsPath));
+    return read_slots(out);
+}
+
+/* The file of the last port_solo_save_read again, as it is now. */
+int port_solo_save_reread(unsigned char *out) {
+    return read_slots(out);
+}
+
+/* 1 for the next write of port_solo_save_write: it keeps the file as it was, as eeprom-solo.bin.bak. */
+static int slotsBackup = 1;
+
+void port_solo_save_backup(void) {
+    slotsBackup = 1;
+}
+
+void port_solo_save_write(const unsigned char *data) {
+    if (opt.headlessFrames || !slotsPath[0]) {
+        return;
+    }
+    write_save_bytes(slotsPath, data, &slotsBackup);
+}
+#endif
 
 /* The folder for the files that the debug code writes (recordings). It is the save folder, or the folder of the file
    that --save names. The path ends with a separator. */
@@ -515,7 +566,7 @@ static void load_pad_mappings(void) {
             continue;
         }
         snprintf(path, sizeof(path), "%sgamecontrollerdb.txt", dirs[i]);
-        if ((f = fopen(path, "r")) != NULL) {
+        if ((f = u8_fopen(path, "r")) != NULL) {
             int n;
 
             fclose(f);
@@ -831,15 +882,27 @@ static int titleFast; /* the frames run fast before the title menu */
 static void set_interp_volatile(void);
 static void virtual_press(long frame);
 
+int G64ViewCamera(float pos[3], float target[3]);
+void G64SetViewCameraAt(const float pos[3], const float target[3]);
+void G64MenuBackdropView(void);
+void G64TitleBackdrop(int on);
+int port_game_draw_view(PortFrameTask *tasks, int max);
+
 void g64_title_begin(const Settings *st) {
     unsigned cfbA, cfbB;
 
-    titleSaved = malloc(engine_state_size(studio_engine()));
+    /* The first start screen saves the state; every later one starts from it again, after a game has ended. */
     if (titleSaved == NULL) {
-        die("%s", "no memory for the start screen");
+        titleSaved = malloc(engine_state_size(studio_engine()));
+        if (titleSaved == NULL) {
+            die("%s", "no memory for the start screen");
+        }
+        engine_save(studio_engine(), titleSaved);
+    } else if (engine_load(studio_engine(), titleSaved) != 0) {
+        die("%s", "the game's state from before the start screen does not load");
     }
-    engine_save(studio_engine(), titleSaved);
     titleSettings = st;
+    titleFast = 0;
     /* The title menu at once, without the logos and the fly-through. */
     port_set_skip_intro(1);
     port_game_init(-1);
@@ -868,9 +931,170 @@ static int connect_wait(void) {
     return quit;
 }
 
+/* g64coopdx: the start screen's live backgrounds. Each page has a level behind it (g64_backdrop). A level is built
+   once, the first time a page shows it, from the power-on state: the state from before the first start screen, then
+   power-on (port_game_boot) and the level's start (port_game_start_level), then BACKDROP_SETTLE frames without
+   input. That state is kept. In each drawn frame the title's state is saved, the level's state is loaded and drawn
+   from a camera that circles the glove's place, and the title's state comes back and draws the page over it. The
+   level's state is never saved again: its logic never runs, and nothing of it reaches a game. */
+#define BACKDROPS 6
+#define BACKDROP_SETTLE 240
+typedef struct {
+    int level;
+    unsigned char *state;
+    float at[3]; /* the point the camera circles: the glove's place at the start */
+} Backdrop;
+static Backdrop backdrops[BACKDROPS];
+/* Each level's camera: its height above the glove's place, the slope it looks down at (0 is level), its first turn
+   (radians) and the radius it drifts on. It turns BACKDROP_TURN radians a second. A level with an orbit circles the
+   glove's place at that distance instead, and looks at it. A level with a sway does not turn all the way round: it
+   looks from side to side, up to that many radians either side of its first turn. */
+#define BACKDROP_TURN 0.08f
+typedef struct {
+    int level;
+    float height, slope, turn, drift, orbit, sway;
+} BackdropView;
+static const BackdropView backdropViews[] = {
+    {10, 220.0f, 0.50f, 2.05f, 60.0f, 0.0f, 0.30f}, /* Atlantis 1: the beach */
+    {15, 220.0f, 0.50f, 0.0f, 60.0f},  /* Carnival 1 */
+    {22, 250.0f, 0.0f, 0.0f, 0.0f, 420.0f}, /* Pirates 3: the walkways */
+    {25, 350.0f, 0.70f, 3.1f, 60.0f},  /* Prehistoric 1 */
+    {30, 150.0f, 0.0f, 0.0f, 0.0f, 420.0f}, /* Fear 1 */
+    {35, 350.0f, 0.60f, 0.0f, 40.0f},  /* Space 1 */
+};
+static const BackdropView *backdrop_view(int level) {
+    size_t i;
+    for (i = 0; i + 1 < sizeof backdropViews / sizeof backdropViews[0]; i++)
+        if (backdropViews[i].level == level)
+            return &backdropViews[i];
+    return &backdropViews[i];
+}
+static int backdropCount;
+static int backdropLevel = -1; /* the level behind the page now, or -1 */
+static unsigned char *titleLive;
+static Uint64 backdropStart;
+static double backdropTime; /* seconds since the first background was drawn */
+static size_t backdropBytes;
+static double backdropBuildMs;
+
+void g64_backdrop(int level) {
+    backdropLevel = level;
+}
+
+/* The background of level, built the first time it's asked for. NULL when it can't be built. */
+static Backdrop *backdrop_of(int level) {
+    Engine *e = studio_engine();
+    Backdrop *b;
+    PortFrameTask settle[16];
+    Uint64 t0;
+    float pos[3];
+    int k;
+
+    for (k = 0; k < backdropCount; k++) {
+        if (backdrops[k].level == level) {
+            return backdrops[k].state ? &backdrops[k] : NULL;
+        }
+    }
+    if (backdropCount >= BACKDROPS || titleSaved == NULL || titleLive == NULL) {
+        return NULL;
+    }
+    t0 = SDL_GetPerformanceCounter();
+    b = &backdrops[backdropCount++];
+    b->level = level;
+    b->state = malloc(engine_state_size(e));
+    if (b->state == NULL) {
+        return NULL;
+    }
+    engine_load(e, titleSaved);
+    port_game_boot();
+    port_game_start_level(level);
+    for (k = 0; k < BACKDROP_SETTLE; k++) {
+        port_buttons = 0;
+        port_stick_x = port_stick_y = 0;
+        port_game_frame(settle, 16);
+    }
+    G64ViewCamera(pos, b->at);
+    {
+        size_t used = engine_save(e, b->state);
+        double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency();
+        /* Only the used part of the buffer stays. */
+        unsigned char *fit = realloc(b->state, used);
+        if (fit != NULL) {
+            b->state = fit;
+        }
+        backdropBytes += used;
+        backdropBuildMs += ms;
+        plog_printf("g64coopdx: the start screen's background, level %d: %.0f ms, %lu KB (all of them: %lu KB)",
+                    level, ms, (unsigned long)(used / 1024), (unsigned long)(backdropBytes / 1024));
+    }
+    engine_load(e, titleLive);
+    return b;
+}
+
+/* Draws the background level from its scripted camera, as the first part of the frame. The title's state is saved
+   first and loaded again after. Returns 1 when it drew. */
+static int backdrop_draw(void) {
+    static PortFrameTask tasks[16];
+    Engine *e = studio_engine();
+    Backdrop *b;
+    float eye[3], look[3], a;
+    long n;
+
+    if (backdropLevel < 0 || titleSaved == NULL) {
+        return 0;
+    }
+    if (titleLive == NULL) {
+        titleLive = malloc(engine_state_size(e));
+        if (titleLive == NULL) {
+            return 0;
+        }
+    }
+    engine_save(e, titleLive);
+    b = backdrop_of(backdropLevel);
+    if (b == NULL || engine_load(e, b->state) != 0) {
+        engine_load(e, titleLive);
+        return 0;
+    }
+    /* The camera stands above the glove's starting place and turns slowly, looking out and a little down. It drifts
+       on a small circle around that place. */
+    if (backdropStart == 0) {
+        backdropStart = SDL_GetPerformanceCounter();
+    }
+    backdropTime = (double)(SDL_GetPerformanceCounter() - backdropStart) / SDL_GetPerformanceFrequency();
+    {
+        const BackdropView *v = backdrop_view(b->level);
+        float drift = (float)(backdropTime * 0.05);
+        a = v->sway > 0.0f ? v->turn + v->sway * sinf((float)(backdropTime * BACKDROP_TURN))
+                           : v->turn + (float)(backdropTime * BACKDROP_TURN);
+        eye[0] = b->at[0] + v->drift * sinf(drift);
+        eye[1] = b->at[1] + v->height;
+        eye[2] = b->at[2] + v->drift * cosf(drift);
+        look[0] = eye[0] + 100.0f * sinf(a);
+        look[1] = eye[1] - 100.0f * v->slope;
+        look[2] = eye[2] + 100.0f * cosf(a);
+        if (v->orbit > 0.0f) {
+            eye[0] = b->at[0] - v->orbit * sinf(a);
+            eye[1] = b->at[1] + v->height;
+            eye[2] = b->at[2] - v->orbit * cosf(a);
+            look[0] = b->at[0];
+            look[1] = b->at[1] + 40.0f;
+            look[2] = b->at[2];
+        }
+    }
+    G64SetViewCameraAt(eye, look);
+    G64MenuBackdropView();
+    n = port_game_draw_view(tasks, 16);
+    if (n > 0) {
+        gfx_draw_frame_part((const GfxTask *)tasks, (int)n);
+    }
+    engine_load(e, titleLive);
+    return n > 0;
+}
+
 void g64_title_frame(SDL_Window *window) {
     Uint64 now = SDL_GetPerformanceCounter();
     int w, h;
+    int behind;
 
     static long titleFrames;
 
@@ -898,6 +1122,14 @@ void g64_title_frame(SDL_Window *window) {
             plog_printf("g64coopdx: the title menu did not start; the start screen shows the game as it is");
         }
     }
+    SDL_GL_GetDrawableSize(window, &w, &h);
+    gfx_set_drawable_size(w, h);
+    apply_gfx_options(titleSettings);
+    /* The background level first, when the page has one, then the title's page over it. The title keeps the
+       level's picture while it has a background (G64TitleBackdrop). Without one, it draws its own scene. */
+    gfx_draw_frame_begin(w, h);
+    behind = G64TitleReady() && backdrop_draw();
+    G64TitleBackdrop(behind);
     while (titleAcc >= port_game_retraces() / 60.0) {
         long n;
 
@@ -909,10 +1141,8 @@ void g64_title_frame(SDL_Window *window) {
             titleTaskCount = n;
         }
     }
-    SDL_GL_GetDrawableSize(window, &w, &h);
-    gfx_set_drawable_size(w, h);
-    apply_gfx_options(titleSettings);
-    gfx_draw_frame((const GfxTask *)titleTasks, (int)titleTaskCount, w, h);
+    gfx_draw_frame_part((const GfxTask *)titleTasks, (int)titleTaskCount);
+    gfx_draw_frame_end();
 }
 
 /* The controller for the start screen, as the game reads it (the player's Controls settings): which of up, down,
@@ -946,8 +1176,20 @@ void g64_title_end(void) {
     if (engine_load(studio_engine(), titleSaved) != 0) {
         die("%s", "the game's state from before the start screen does not load");
     }
-    free(titleSaved);
-    titleSaved = NULL;
+    /* The state stays: a game that ends goes back to the start screen (g64_title_begin). The backgrounds go, and
+       come again the next time a page shows them. */
+    {
+        int k;
+
+        for (k = 0; k < backdropCount; k++) {
+            free(backdrops[k].state);
+        }
+        memset(backdrops, 0, sizeof(backdrops));
+        backdropCount = 0;
+        backdropBytes = 0;
+        free(titleLive);
+        titleLive = NULL;
+    }
 }
 #endif
 
@@ -1024,7 +1266,51 @@ static void make_virtual_pads(void) {
     }
 }
 
+/* g64coopdx: WEEMITT_VIRTUAL_PLAN is a list of steps for virtual controller 0, for tests of a two-stick pad:
+   "b:BUTTON:FROM:TO" holds an SDL_CONTROLLER_BUTTON from frame FROM up to TO, and "a:AXIS:FROM:TO:VALUE" holds an
+   SDL_CONTROLLER_AXIS at VALUE (-32768 to 32767). Steps are separated by commas. An axis no step holds is at rest. */
+static void virtual_plan(long frame) {
+    static const char *plan;
+    static int read;
+    const char *p;
+    int axisSet[SDL_CONTROLLER_AXIS_MAX], axisValue[SDL_CONTROLLER_AXIS_MAX], buttonDown[SDL_CONTROLLER_BUTTON_MAX], i;
+
+    if (!read) {
+        read = 1;
+        plan = getenv("WEEMITT_VIRTUAL_PLAN");
+    }
+    if (plan == NULL || virtualPads[0] == NULL) {
+        return;
+    }
+    memset(axisSet, 0, sizeof(axisSet));
+    memset(buttonDown, 0, sizeof(buttonDown));
+    for (p = plan; p != NULL && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL) {
+        int index = 0, value = 0;
+        long from = 0, to = 0;
+
+        if (sscanf(p, "b:%d:%ld:%ld", &index, &from, &to) == 3) {
+            if (index >= 0 && index < SDL_CONTROLLER_BUTTON_MAX && frame >= from && frame < to) {
+                buttonDown[index] = 1;
+            }
+        } else if (sscanf(p, "a:%d:%ld:%ld:%d", &index, &from, &to, &value) == 4) {
+            if (index >= 0 && index < SDL_CONTROLLER_AXIS_MAX && frame >= from && frame < to) {
+                axisSet[index] = 1;
+                axisValue[index] = value;
+            }
+        }
+    }
+    for (i = 0; i < SDL_CONTROLLER_BUTTON_MAX; i++) {
+        SDL_JoystickSetVirtualButton(virtualPads[0], i, (Uint8)buttonDown[i]);
+    }
+    for (i = 0; i < SDL_CONTROLLER_AXIS_MAX; i++) {
+        /* A trigger at rest reads -32768. */
+        int rest = i == SDL_CONTROLLER_AXIS_TRIGGERLEFT || i == SDL_CONTROLLER_AXIS_TRIGGERRIGHT ? -32768 : 0;
+        SDL_JoystickSetVirtualAxis(virtualPads[0], i, (Sint16)(axisSet[i] ? axisValue[i] : rest));
+    }
+}
+
 static void virtual_press(long frame) {
+    virtual_plan(frame);
     if (virtualPress[0] >= 0 && virtualPress[0] < 2 && virtualPads[virtualPress[0]] != NULL) {
         SDL_JoystickSetVirtualButton(virtualPads[virtualPress[0]], virtualPress[1],
                                      frame >= virtualPress[2] && frame < virtualPress[3]);
@@ -1164,6 +1450,7 @@ static unsigned short tapPending;
    hidden and only its motion counts. It lets go while the menu or a pause menu is open, in the game's own title and
    menus when playing alone, and when the window isn't the active one. The mouse gives controller buttons only while it's held. */
 int G64PlayerHoldsBall(int player);
+int G64PlayerCameraZoom(int player, int *step, int order[3]);
 int G64MouseInPlay(void);
 static MouseLook mouse;
 static int mouseHeld;        /* the window holds the mouse (SDL's relative mode) */
@@ -1292,8 +1579,358 @@ static int mouse_event(const SDL_Event *e, const Settings *st) {
         ml_button(&mouse, e->button.button == SDL_BUTTON_LEFT ? ML_LEFT : ML_RIGHT, e->type == SDL_MOUSEBUTTONDOWN);
         return 1;
     }
+    if (e->type == SDL_MOUSEWHEEL) {
+        /* g64coopdx: the wheel steps the camera's distance with C-down (mouselook.c): away from the player is
+           nearer. Its step is read from the frame drawn last online, and from the game alone. */
+        int notches = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y;
+        int step = 1, order[ML_ZOOM_STEPS] = {0, 1, 2}, usable;
+#ifdef PORT_STUDIO
+        if (netplay_active()) {
+            usable = netplay_camera_zoom(&step, order);
+        } else
+#endif
+        {
+            usable = G64PlayerCameraZoom(0, &step, order);
+        }
+        ml_wheel(&mouse, notches, step, order, usable);
+        plog_printf("g64coopdx: wheel %d at zoom step %d%s", notches, step, usable ? "" : ", no zoom now");
+        return 1;
+    }
     return 0;
 }
+
+#ifdef PORT_STUDIO
+/* ---- g64coopdx: the Forge's edit mode (src/client/netplay.h). Its controls are a two-stick pad's, and the keyboard
+   and mouse. The Controls settings are not used in it. */
+static unsigned forgePressed;   /* NETPLAY_FORGE_ buttons that went down since the last window frame */
+static int forgeMouseX, forgeMouseY; /* the mouse's motion while the right button is held */
+static float forgeWheel;        /* wheel steps, for the orbit's distance */
+static int forgeRmb;            /* the right button is held: the mouse turns the camera */
+static int forgeRmbMoved;       /* how far the mouse went during that hold */
+static int forgeMouseAim;       /* the mouse was used last: the pick aims at the cursor */
+static int forgeLmb;            /* the left button went down on the picture: its motion drags the picked object */
+static float forgeDragX, forgeDragY; /* that motion, in window heights */
+static int forgeLmbMoved;       /* pixels the mouse went since the press: a drag begins after a few */
+static int forgeSaveHeld;       /* the pad's two bumpers are held with the palette open: the hold that saves */
+
+/* The toggle and the edit mode's buttons, before the menu sees the event. Returns 1 when it used the event. */
+static int forge_key_event(const SDL_Event *e) {
+    int editing;
+
+    if (!netplay_active() || menu_is_open() || menu_takes_keys()) {
+        return 0;
+    }
+    /* Alt+Tab belongs to the desktop. */
+    if (e->type == SDL_KEYDOWN && !e->key.repeat && e->key.keysym.scancode == SDL_SCANCODE_TAB
+        && !(e->key.keysym.mod & KMOD_ALT)) {
+        forgeMouseAim = 1;
+        netplay_forge_toggle();
+        return 1;
+    }
+    if (e->type == SDL_CONTROLLERBUTTONDOWN && e->cbutton.button == SDL_CONTROLLER_BUTTON_BACK) {
+        forgeMouseAim = 0;
+        netplay_forge_toggle();
+        return 1;
+    }
+    editing = netplay_forge_active() && !netplay_pause_open();
+    if (!editing) {
+        return 0;
+    }
+    if (e->type == SDL_KEYDOWN && netplay_forge_panel()->palette) {
+        /* The palette takes the arrows and Enter, also while a key repeats. */
+        switch (e->key.keysym.scancode) {
+            case SDL_SCANCODE_UP: forgePressed |= NETPLAY_FORGE_PREV; return 1;
+            case SDL_SCANCODE_DOWN: forgePressed |= NETPLAY_FORGE_NEXT; return 1;
+            case SDL_SCANCODE_LEFT: forgePressed |= NETPLAY_FORGE_KIND_PREV; return 1;
+            case SDL_SCANCODE_RIGHT: forgePressed |= NETPLAY_FORGE_KIND_NEXT; return 1;
+            case SDL_SCANCODE_RETURN:
+            case SDL_SCANCODE_KP_ENTER:
+                if (!e->key.repeat) {
+                    forgePressed |= NETPLAY_FORGE_ADD;
+                }
+                return 1;
+            default: break;
+        }
+    }
+    if (e->type == SDL_KEYDOWN && !e->key.repeat) {
+        int ctrl = (e->key.keysym.mod & KMOD_CTRL) != 0;
+
+        switch (e->key.keysym.scancode) {
+            case SDL_SCANCODE_S:
+                if (ctrl) {
+                    forgePressed |= NETPLAY_FORGE_SAVE;
+                    return 1;
+                }
+                return 0;
+            case SDL_SCANCODE_F: forgePressed |= NETPLAY_FORGE_PALETTE; return 1;
+            case SDL_SCANCODE_C: forgePressed |= NETPLAY_FORGE_COPY; return 1;
+            case SDL_SCANCODE_L: forgePressed |= NETPLAY_FORGE_LOCK; return 1;
+            case SDL_SCANCODE_DELETE: forgePressed |= NETPLAY_FORGE_DELETE; return 1;
+            case SDL_SCANCODE_Z:
+                if (ctrl) {
+                    forgePressed |= (e->key.keysym.mod & KMOD_SHIFT) ? NETPLAY_FORGE_REDO : NETPLAY_FORGE_UNDO;
+                    return 1;
+                }
+                return 0;
+            case SDL_SCANCODE_Y:
+                /* Y alone opens the chat's line (menu.cpp). */
+                if (ctrl) {
+                    forgePressed |= NETPLAY_FORGE_REDO;
+                    return 1;
+                }
+                return 0;
+            case SDL_SCANCODE_R: forgePressed |= NETPLAY_FORGE_RESET; return 1;
+            case SDL_SCANCODE_G: forgePressed |= NETPLAY_FORGE_SNAP; return 1;
+            case SDL_SCANCODE_Q: forgePressed |= NETPLAY_FORGE_LEFT; return 1;
+            case SDL_SCANCODE_E: forgePressed |= NETPLAY_FORGE_RIGHT; return 1;
+            default: return 0;
+        }
+    }
+    if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+        forgeMouseAim = 0;
+        if (e->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK) {
+            forgePressed |= NETPLAY_FORGE_PALETTE;
+            return 0;
+        }
+        if (netplay_forge_panel()->palette) {
+            /* With the palette open the D-pad goes through it, A adds, Y copies and X deletes the picked object,
+               and B closes it. Both bumpers held for a second save (forge_poll). */
+            switch (e->cbutton.button) {
+                case SDL_CONTROLLER_BUTTON_A: forgePressed |= NETPLAY_FORGE_ADD; break;
+                case SDL_CONTROLLER_BUTTON_B: forgePressed |= NETPLAY_FORGE_PALETTE; break;
+                case SDL_CONTROLLER_BUTTON_X: forgePressed |= NETPLAY_FORGE_DELETE; break;
+                case SDL_CONTROLLER_BUTTON_Y: forgePressed |= NETPLAY_FORGE_COPY; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_UP: forgePressed |= NETPLAY_FORGE_PREV; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: forgePressed |= NETPLAY_FORGE_NEXT; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_LEFT: forgePressed |= NETPLAY_FORGE_KIND_PREV; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: forgePressed |= NETPLAY_FORGE_KIND_NEXT; break;
+                default: break;
+            }
+            return 0;
+        }
+        switch (e->cbutton.button) {
+            case SDL_CONTROLLER_BUTTON_A: forgePressed |= NETPLAY_FORGE_PICK; break;
+            case SDL_CONTROLLER_BUTTON_B: forgePressed |= NETPLAY_FORGE_DROP; break;
+            case SDL_CONTROLLER_BUTTON_X: forgePressed |= NETPLAY_FORGE_SNAP; break;
+            case SDL_CONTROLLER_BUTTON_Y: forgePressed |= NETPLAY_FORGE_RESET; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_DOWN: forgePressed |= NETPLAY_FORGE_UNDO; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_UP: forgePressed |= NETPLAY_FORGE_REDO; break;
+            case SDL_CONTROLLER_BUTTON_LEFTSTICK:
+                /* The fly speed with nothing picked; the picked object's lock. */
+                forgePressed |= netplay_forge_panel()->picked ? NETPLAY_FORGE_LOCK : NETPLAY_FORGE_SPEED;
+                break;
+            case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: forgePressed |= NETPLAY_FORGE_LEFT; break;
+            case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: forgePressed |= NETPLAY_FORGE_RIGHT; break;
+            default: break;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+/* The mouse in edit mode, after the menu had the event (the panel takes clicks on it). The left button picks under
+   the cursor. The right button turns the camera while it is held, and drops the picked object when the mouse didn't
+   move. Returns 1 when it used the event. */
+static int forge_mouse_event(const SDL_Event *e) {
+    if (!netplay_active() || !netplay_forge_active() || menu_is_open() || netplay_pause_open()) {
+        forgeRmb = 0;
+        forgeLmb = 0;
+        return 0;
+    }
+    if (e->type == SDL_MOUSEMOTION) {
+        forgeMouseAim = 1;
+        if (mouseHeld && mouseSkip) {
+            /* The first motion after the window takes the mouse is the jump to where it was. */
+            mouseSkip = 0;
+        } else if (forgeRmb) {
+            forgeMouseX += e->motion.xrel;
+            forgeMouseY += e->motion.yrel;
+            forgeRmbMoved += abs(e->motion.xrel) + abs(e->motion.yrel);
+        } else if (forgeLmb && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK)) {
+            SDL_Window *win = SDL_GetWindowFromID(e->motion.windowID);
+            int w = 0, h = 0;
+
+            if (win != NULL) {
+                SDL_GetWindowSize(win, &w, &h);
+            }
+            /* A hand's click moves the mouse a pixel or two: that moves nothing. */
+            forgeLmbMoved += abs(e->motion.xrel) + abs(e->motion.yrel);
+            if (h > 0 && forgeLmbMoved > 6) {
+                forgeDragX += (float)e->motion.xrel / (float)h;
+                forgeDragY += (float)e->motion.yrel / (float)h;
+            }
+        }
+        return 1;
+    }
+    if (e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) {
+        int down = e->type == SDL_MOUSEBUTTONDOWN;
+
+        forgeMouseAim = 1;
+        if (e->button.button == SDL_BUTTON_LEFT) {
+            if (down) {
+                forgePressed |= NETPLAY_FORGE_PICK;
+                forgeLmbMoved = 0;
+            }
+            forgeLmb = down;
+        } else if (e->button.button == SDL_BUTTON_RIGHT) {
+            if (down) {
+                forgeRmb = 1;
+                forgeRmbMoved = 0;
+            } else {
+                if (forgeRmb && forgeRmbMoved < 6) {
+                    forgePressed |= NETPLAY_FORGE_DROP;
+                }
+                forgeRmb = 0;
+            }
+        }
+        return 1;
+    }
+    if (e->type == SDL_MOUSEWHEEL) {
+        if (netplay_forge_panel()->picked) {
+            forgeWheel -= 3.0f * (float)e->wheel.y;
+        } else if (e->wheel.y != 0) {
+            forgePressed |= e->wheel.y > 0 ? NETPLAY_FORGE_SPEED : NETPLAY_FORGE_SLOWER;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* A stick's axis from -1 to 1, with a rest zone in the middle. */
+static float forge_axis(SDL_GameControllerAxis axis) {
+    float v = pad != NULL ? (float)SDL_GameControllerGetAxis(pad, axis) / 32767.0f : 0.0f;
+
+    if (v > -0.2f && v < 0.2f) {
+        return 0.0f;
+    }
+    return v < -1.0f ? -1.0f : v;
+}
+
+/* Once per window frame: the held controls of the edit mode, and what was pressed since the last one. */
+static void forge_poll(SDL_Window *window, const Settings *st) {
+    netplay_forge_controls c;
+    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    int picked, w = 1, h = 1, mx = 0, my = 0;
+    static int wasTyping;
+    static unsigned short typedHeld;
+    int typing = !menu_is_open() && menu_takes_keys();
+
+    /* The Enter that ends a number in the panel is still down when the field lets go of the keyboard. A key that
+       is down at that moment gives the game no button until it is let go: Enter is Start, the pause menu. */
+    if (wasTyping && !typing) {
+        typedHeld = port_buttons;
+    }
+    wasTyping = typing;
+    /* The palette takes Enter and the arrows. They give the game no button while it is open, and none after it
+       until they are let go. */
+    if (netplay_active() && netplay_forge_active() && netplay_forge_panel()->palette) {
+        typedHeld |= port_buttons;
+    }
+    typedHeld &= port_buttons;
+    port_buttons &= (unsigned short)~typedHeld;
+    if (!netplay_active() || !netplay_forge_active()) {
+        forgePressed = 0;
+        forgeMouseX = forgeMouseY = 0;
+        forgeWheel = 0.0f;
+        forgeRmb = 0;
+        forgeLmb = 0;
+        forgeDragX = forgeDragY = 0.0f;
+        return;
+    }
+    picked = netplay_forge_panel()->picked;
+    memset(&c, 0, sizeof(c));
+    /* Ctrl takes the keys for undo and redo. AltGr, which Windows gives as Ctrl and Alt, doesn't. */
+    if (!menu_is_open() && !menu_takes_keys()
+        && !((SDL_GetModState() & KMOD_CTRL) && !(SDL_GetModState() & KMOD_RALT))) {
+        float up = (k[SDL_SCANCODE_SPACE] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] ? 1.0f : 0.0f);
+
+        c.moveX = (k[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_A] ? 1.0f : 0.0f);
+        c.moveY = (k[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_S] ? 1.0f : 0.0f);
+        c.rise = up;
+        c.lift = up;
+        if (k[SDL_SCANCODE_Q]) c.held |= NETPLAY_FORGE_LEFT;
+        if (k[SDL_SCANCODE_E]) c.held |= NETPLAY_FORGE_RIGHT;
+    }
+    if (pad != NULL && !menu_is_open()) {
+        float lx = forge_axis(SDL_CONTROLLER_AXIS_LEFTX), ly = -forge_axis(SDL_CONTROLLER_AXIS_LEFTY);
+        float lt = forge_axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT), rt = forge_axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+        int lb = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+        int rb = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+
+        if (lx != 0.0f || ly != 0.0f) {
+            c.moveX = lx;
+            c.moveY = ly;
+            forgeMouseAim = 0;
+        }
+        c.lookX = forge_axis(SDL_CONTROLLER_AXIS_RIGHTX);
+        c.lookY = -forge_axis(SDL_CONTROLLER_AXIS_RIGHTY);
+        if (c.lookX != 0.0f || c.lookY != 0.0f) {
+            forgeMouseAim = 0;
+        }
+        /* The bumpers fly down and up with nothing picked, and turn the picked object. The triggers lower and raise
+           the object, and the fly camera too. */
+        if (lt > 0.0f || rt > 0.0f) {
+            c.lift = rt - lt;
+            c.rise = rt - lt;
+        }
+        if (netplay_forge_panel()->palette && lb && rb) {
+            /* Save: both bumpers held for a second, with the palette open. A press by mistake saves nothing, and
+               the two together turn and fly nothing. */
+            static Uint32 since;
+            static int saved;
+            Uint32 now = SDL_GetTicks();
+            if (!forgeSaveHeld) {
+                forgeSaveHeld = 1;
+                since = now;
+                saved = 0;
+            }
+            c.saveHold = (float)(now - since) / 1000.0f;
+            if (c.saveHold >= 1.0f) {
+                c.saveHold = 1.0f;
+                if (!saved) {
+                    forgePressed |= NETPLAY_FORGE_SAVE;
+                    saved = 1;
+                }
+            }
+        } else {
+            forgeSaveHeld = 0;
+            if (picked) {
+                if (lb) c.held |= NETPLAY_FORGE_LEFT;
+                if (rb) c.held |= NETPLAY_FORGE_RIGHT;
+            } else if (lb || rb) {
+                c.rise = (rb ? 1.0f : 0.0f) - (lb ? 1.0f : 0.0f);
+            }
+        }
+        /* The D-pad goes through the palette while it is open. */
+        if (!netplay_forge_panel()->palette) {
+            c.zoom = (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ? 1.0f : 0.0f)
+                     - (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT) ? 1.0f : 0.0f);
+        }
+    }
+    if (forgeWheel != 0.0f) {
+        c.zoom = forgeWheel;
+    }
+    c.mouseX = forgeMouseX;
+    c.mouseY = forgeMouseY;
+    c.pressed = forgePressed;
+    SDL_GetWindowSize(window, &w, &h);
+    SDL_GetMouseState(&mx, &my);
+    c.aimMouse = forgeMouseAim;
+    c.aimX = w > 0 ? (float)mx / (float)w : 0.5f;
+    c.aimY = h > 0 ? (float)my / (float)h : 0.5f;
+    c.aspect = h > 0 ? (float)w / (float)h : 4.0f / 3.0f;
+    c.dragX = (int)(forgeDragX * 1000.0f);
+    c.dragY = (int)(forgeDragY * 1000.0f);
+    forgeDragX -= (float)c.dragX / 1000.0f;
+    forgeDragY -= (float)c.dragY / 1000.0f;
+    c.sensitivity = st->mouseSensitivity;
+    c.invertY = st->invertY;
+    netplay_forge_input(&c);
+    forgePressed = 0;
+    forgeMouseX = forgeMouseY = 0;
+    forgeWheel = 0.0f;
+}
+#endif
 
 /* One update of the game, written to the recording first. dt is what the game gets. */
 static long run_update(float dt, PortFrameTask *tasks, int max) {
@@ -2008,7 +2645,8 @@ static void usage(void) {
     printf("usage: weemitt [--rom FILE] [--level N] [--fullscreen] [--no-vsync] [--max-fps N] [--fixed] [--save FILE]\n"
            "               [--no-sound] [--space-demo] [--log FILE] [--easy-ball] [--camera-follow N] [--skip-intro]\n"
            "               [--infinite-lives] [--infinite-health] [--unlock-all] [--level-select] [--ballworld]\n"
-           "       weemitt-studio --online-host [--players N] | --online-join CODE   (g64coopdx's online game, relay)\n"
+           "       weemitt-studio --online-host [--players N] [--start-level N] | --online-join CODE   (g64coopdx's online game, relay)\n"
+           "       weemitt-studio --canvas | --edit-level N | --try-pack DIR   (g64coopdx's level editor, alone)\n"
            "       weemitt-studio --host PORT [--players N] | --join HOST[:PORT]   (direct; the host forwards PORT)\n"
            "       weemitt --headless FRAMES [--level N] [--dt D] [--input SCRIPT] [--trace] [--hash | --hash-every N]\n"
            "                [--dump FRAME FILE] [--shot FRAME]... [--shot-prefix PATH] [--shot-size W H] [--audio-out FILE]\n"
@@ -2050,6 +2688,8 @@ static void parse_args(int argc, char **argv) {
     opt.texFilter = -1;
     opt.widescreen = -1;
     opt.level = -1;
+    opt.netStartLevel = -1;
+    opt.netEditLevel = -1;
     opt.netInputDelay = -1;
     opt.physics = -1;
     opt.interpShot = -1;
@@ -2065,7 +2705,7 @@ static void parse_args(int argc, char **argv) {
         /* g64coopdx: the start screen opens unless an option asks for something else (online settings and the ROM
            do not). */
         if (strcmp(a, "--rom") && strcmp(a, "--input-delay") && strcmp(a, "--deadline") && strcmp(a, "--relay") &&
-            strcmp(a, "--normal-ball") && strcmp(a, "--any-ball") && strcmp(a, "--any-world") && strcmp(a, "--pack") && strcmp(a, "--accept-pack") && strcmp(a, "--name") && strcmp(a, "--public") && strcmp(a, "--start-alone") && strcmp(a, "--launcher") && strcmp(a, "--players") && strcmp(a, "--input") &&
+            strcmp(a, "--normal-ball") && strcmp(a, "--any-ball") && strcmp(a, "--any-world") && strcmp(a, "--pack") && strcmp(a, "--accept-pack") && strcmp(a, "--name") && strcmp(a, "--public") && strcmp(a, "--start-alone") && strcmp(a, "--launcher") && strcmp(a, "--players") && strcmp(a, "--input") && strcmp(a, "--start-level") &&
             /* The picture and comfort options don't change what the program does. */
             strcmp(a, "--fullscreen") && strcmp(a, "--no-vsync") && strcmp(a, "--max-fps") &&
             strcmp(a, "--render-scale") && strcmp(a, "--msaa") && strcmp(a, "--texture-filter") &&
@@ -2108,9 +2748,23 @@ static void parse_args(int argc, char **argv) {
             opt.netAcceptPack = 1;
         } else if (!strcmp(a, "--pack") && next) {
             opt.netPack = argv[++i];
+        } else if (!strcmp(a, "--start-level") && next) {
+            /* g64coopdx: the level the host starts the game in, 0 to 41. */
+            opt.netStartLevel = atoi(argv[++i]);
+            if (opt.netStartLevel < 0 || opt.netStartLevel > 41) {
+                die("--start-level takes a level from 0 to 41, not %s", argv[i]);
+            }
         } else if (!strcmp(a, "--try-pack") && next) {
             opt.netPack = argv[++i];
             opt.netTryPack = 1;
+        } else if (!strcmp(a, "--edit-level") && next) {
+            /* g64coopdx: the level editor in one of the game's levels, 0 to 41. */
+            opt.netEditLevel = atoi(argv[++i]);
+            if (opt.netEditLevel < 0 || opt.netEditLevel > 41) {
+                die("--edit-level takes a level from 0 to 41, not %s", argv[i]);
+            }
+        } else if (!strcmp(a, "--canvas")) {
+            opt.netCanvas = 1;
         } else if (!strcmp(a, "--name") && next) {
             opt.netName = argv[++i];
         } else if (!strcmp(a, "--start-alone")) {
@@ -2411,6 +3065,10 @@ int main(int argc, char **argv) {
     int running = 1;
 #ifdef PORT_STUDIO
     int soloStart = 0; /* g64coopdx: the player chose to play alone on the start screen */
+    int soloHashDone = 0; /* g64coopdx: G64_TEST_HASH has printed solo's hash */
+    int fromLauncher = 0; /* g64coopdx: the game was started from the start screen, and goes back to it */
+    int leaveToMenu = 0;  /* g64coopdx: the player left the game */
+    int firstLevel = -2;  /* g64coopdx: opt.level as the command line gave it */
 #endif
     Settings settings;
     char settingsFile[512];
@@ -2607,6 +3265,8 @@ int main(int argc, char **argv) {
     apply_gfx_options(&settings);
     port_set_space_demo(opt.spaceDemo);
 #ifdef PORT_STUDIO
+    /* g64coopdx: a game that the start screen started comes back here when the player leaves it. */
+menu_again:
     {
         /* g64coopdx: meet the other players first, from the options or from the start screen (g64launcher.cpp), which
            opens when the program starts without options. Every machine then starts the same game: the host's level, a
@@ -2615,8 +3275,11 @@ int main(int argc, char **argv) {
         int online = 0, level = 0, players = 0;
 
         const char *relay = opt.netRelay ? opt.netRelay : NET_RELAY_DEFAULT;
-        int direct = opt.netHost > 0 || opt.netJoin || opt.netOnlineHost || opt.netRoom || opt.netTryPack;
+        int editor = opt.netTryPack || opt.netEditLevel >= 0 || opt.netCanvas;
+        int direct = opt.netHost > 0 || opt.netJoin || opt.netOnlineHost || opt.netRoom || editor;
         int launcher = !direct && (!opt.netOtherArgs || opt.netLauncher);
+
+        fromLauncher = launcher;
 
         /* The player's choices from last time: the input delay, and on the start screen the host's choices too.
            The options below win over them. */
@@ -2639,6 +3302,9 @@ int main(int argc, char **argv) {
         if (opt.netAnyBall) {
             netplay_set_any_ball(1);
         }
+        if (opt.netStartLevel >= 0) {
+            netplay_set_host_level(opt.netStartLevel);
+        }
         {
             /* Packs that come from a host are kept next to the settings. With options on the command line nobody
                can be asked: the host's pack is taken only with --accept-pack. The start screen asks. */
@@ -2658,11 +3324,7 @@ int main(int argc, char **argv) {
         if (opt.netPublic) {
             netplay_set_public(1, opt.netPublic);
         }
-        netplay_set_start_alone(opt.netStartAlone || opt.netTryPack);
-        if (opt.netTryPack) {
-            /* A pack's test: a game hosted here, with no relay, that starts at once in the pack's level. */
-            netplay_set_start_level(netplay_pack_level());
-        }
+        netplay_set_start_alone(opt.netStartAlone);
         if (opt.netName) {
             netplay_set_name(opt.netName);
             /* The name is kept for the next time, as a name typed on the start screen is. */
@@ -2680,9 +3342,26 @@ int main(int argc, char **argv) {
 
             /* The window stays open while the program waits: its close button and Ctrl+C give up the wait. */
             netplay_set_wait_hook(connect_wait);
-            r = netplay_connect(opt.netJoin, opt.netHost, opt.netOnlineHost || opt.netRoom ? relay : NULL, opt.netRoom,
-                                g64Players > 1 ? g64Players : 2, opt.netDeadline, port_rom, port_rom_size, &level,
-                                &players, err, sizeof err);
+            if (editor) {
+                /* The level editor: a game on this machine alone, at once, with edit mode on. The pack's level with
+                   --try-pack, a level of the game with --edit-level, or the canvas. */
+                r = netplay_start_editor(opt.netEditLevel, opt.netCanvas, opt.netTryPack ? opt.netPack : NULL, relay,
+                                         port_rom, port_rom_size, err, sizeof err);
+                while (r == 0 && (r = netplay_poll()) == 0) {
+                    SDL_Delay(1);
+                }
+                r = r > 0 ? 0 : -1;
+                if (r != 0) {
+                    snprintf(err, sizeof err, "%s", netplay_error());
+                } else {
+                    level = netplay_level();
+                    players = netplay_players();
+                }
+            } else {
+                r = netplay_connect(opt.netJoin, opt.netHost, opt.netOnlineHost || opt.netRoom ? relay : NULL,
+                                    opt.netRoom, g64Players > 1 ? g64Players : 2, opt.netDeadline, port_rom,
+                                    port_rom_size, &level, &players, err, sizeof err);
+            }
             netplay_set_wait_hook(NULL);
             if (r == NETPLAY_GAVE_UP) {
                 netplay_cancel();
@@ -2708,6 +3387,7 @@ int main(int argc, char **argv) {
                 g64_launcher_solo();
                 port_set_skip_intro(1);
                 soloStart = 1;
+                menu_offer_leave(1);
                 load_solo_save();
             }
 
@@ -2732,6 +3412,9 @@ int main(int argc, char **argv) {
                 SDL_free(pref);
             }
 
+            if (firstLevel == -2) {
+                firstLevel = opt.level;
+            }
             opt.level = level;
             G64StartPlayers(players >= 16 ? 0xFFFFu : (1u << players) - 1u);
             memset(port_eeprom, 0xFF, sizeof(port_eeprom));
@@ -2780,7 +3463,15 @@ int main(int argc, char **argv) {
 
         if (netplay_begin(studio_engine(), err, sizeof err) != 0) {
             fprintf(stderr, "g64coopdx: %s\n", err);
-            return 1;
+            if (!fromLauncher) {
+                return 1;
+            }
+            /* A game that the start screen started goes back to it, with the reason on the page. The main loop
+               doesn't run, and the way back below ends what netplay_begin made. */
+            plog_printf("g64coopdx: the game didn't start: %s", err);
+            g64_launcher_error(err);
+            running = 0;
+            leaveToMenu = 1;
         }
     }
 #endif
@@ -2810,9 +3501,20 @@ int main(int argc, char **argv) {
 
             /* g64coopdx: Escape opens the menu in the online game too. There it offers only the player's own
                settings (the picture, the sound, the controls) and the online pause menu's choices (menu.cpp). */
+#ifdef PORT_STUDIO
+            /* g64coopdx: the Forge's toggle and its edit mode's buttons. */
+            if (forge_key_event(&e)) {
+                continue;
+            }
+#endif
             if (menu_handle_event(&e)) {
                 continue;
             }
+#ifdef PORT_STUDIO
+            if (forge_mouse_event(&e)) {
+                continue;
+            }
+#endif
             if (mouse_event(&e, &settings)) {
                 continue;
             }
@@ -2868,6 +3570,11 @@ int main(int argc, char **argv) {
 #ifdef PORT_STUDIO
             play = play && !(studio_paused() && !menu_tools_hidden())
                    && (netplay_active() ? !netplay_pause_open() : G64MouseInPlay());
+            /* In the Forge's edit mode the cursor is free, for picking and for the panel. The window holds the
+               mouse only while the right button turns the camera. */
+            if (netplay_active() && netplay_forge_active()) {
+                play = play && forgeRmb;
+            }
 #else
             play = play && G64MouseInPlay();
 #endif
@@ -2875,6 +3582,9 @@ int main(int argc, char **argv) {
         }
         read_input(&settings);
         virtual_press(windowTicks);
+#ifdef PORT_STUDIO
+        forge_poll(window, &settings);
+#endif
         read_debug_input(&settings);
 #ifdef PORT_AUDIO_MUS
         audioVolume = settings.muteUnfocused && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) ? 0 : settings.volume;
@@ -2918,6 +3628,12 @@ int main(int argc, char **argv) {
                frames run, and the newest one is drawn, blended with the one before. The settings that change the
                logic stay at their defaults. */
             static unsigned titleTick;
+            /* The controller as read for this window frame. Each game frame writes the game's own input into
+               port_buttons and the stick (engine_game.c), and the game never gets Start. A second game frame in
+               this window frame read that input: a held Start looked like a new press, and the pause menu
+               closed as it opened. */
+            unsigned short padButtons = port_buttons;
+            signed char padX = port_stick_x, padY = port_stick_y;
 
             while (acc >= port_game_retraces() / 60.0) {
                 long n;
@@ -2951,12 +3667,13 @@ int main(int argc, char **argv) {
                                     settings.musicVolume, settings.effectsVolume);
                 /* g64coopdx: the mouse steps once for each game frame. Its clicks take A or B by whether this
                    player's glove held the ball in the frame drawn last; while a tip is read they're A and B. */
-                n = netplay_frame(port_buttons | tapPending
+                n = netplay_frame(padButtons | tapPending
                                       | (mouseHeld ? ml_step(&mouse, netplay_holds_ball(), netplay_tip_lines() > 0) : 0),
-                                  port_stick_x, port_stick_y, tasks, 16);
+                                  padX, padY, tasks, 16);
                 tapPending = 0;
                 if (netplay_quit_requested()) {
                     running = 0;
+                    leaveToMenu = fromLauncher;
                 }
                 windowTicks++;
                 if (n >= 0) {
@@ -3083,13 +3800,64 @@ int main(int argc, char **argv) {
         if (soloStart && !netplay_active() && port_eeprom_dirty) {
             write_save();
         }
+        if (soloStart && !netplay_active()) {
+            /* The file solo plays is the one that Singleplayer's CONTINUE goes on with next time. */
+            extern int G64SoloSlot(void);
+            static int shownSlot = -1;
+            int slot = G64SoloSlot();
+            g64_solo_file_played(slot);
+            if (slot != shownSlot && slot >= 0) {
+                /* The log names the file that a game starts in (tests/rom/solosave.py). */
+                printf("solo: file %d is played\n", slot + 1);
+                fflush(stdout);
+            }
+            shownSlot = slot;
+        }
+        if (soloStart && fromLauncher && getenv("G64_TEST_LEAVE") && windowTicks >= atol(getenv("G64_TEST_LEAVE"))) {
+            /* A test: G64_TEST_LEAVE=FRAME leaves solo at that game frame, as Leave does (tests/rom/menu.py). */
+            menu_offer_leave(1);
+            running = 0;
+            leaveToMenu = 1;
+        }
+        if (soloStart && fromLauncher && menu_take_leave()) {
+            running = 0;
+            leaveToMenu = 1;
+        }
+        {
+            /* A test: G64_TEST_HASH=N prints the hash of the game's memory at solo's game frame N (tests/rom/menu.py),
+               as netplay.c does for an online game. */
+            static long hashAt = -2;
+            if (hashAt == -2) {
+                hashAt = getenv("G64_TEST_HASH") ? atol(getenv("G64_TEST_HASH")) : -1;
+            }
+            if (soloStart && !netplay_active() && hashAt >= 0 && !soloHashDone && windowTicks >= hashAt) {
+                soloHashDone = 1;
+                printf("g64coopdx: test hash: solo frame %ld: %08x\n", windowTicks, port_hash_ram());
+                fflush(stdout);
+            }
+        }
 #endif
         if (quitFrames >= 0 && windowTicks >= quitFrames) {
             running = 0;
         }
         SDL_GL_GetDrawableSize(window, &w, &h);
         prepare_overlays(&settings);
+#ifdef PORT_STUDIO
+        /* g64coopdx: the Forge's back sides, in the edit view only (netplay_forge_back_faces). */
+        {
+            static int backShown = 0;
+            int back = netplay_active() && netplay_forge_back_faces();
+            if (back != backShown) {
+                plog_printf("g64coopdx: forge: back sides drawn %s", back ? "on" : "off");
+                backShown = back;
+            }
+            gfx_set_back_faces(back);
+        }
+#endif
         gfx_draw_frame((const GfxTask *)tasks, (int)taskCount, w, h);
+#ifdef PORT_STUDIO
+        gfx_set_back_faces(0);
+#endif
         menu_draw(window);
 #ifdef PORT_STUDIO
         /* With the menu open, the menu's own frame is the only one: a second frame of the same interface would
@@ -3173,6 +3941,35 @@ int main(int argc, char **argv) {
     /* g64coopdx: a player who leaves the online game tells the others. */
     if (netplay_active()) {
         netplay_cancel();
+    }
+    if (leaveToMenu) {
+        /* Back to the start screen. The online game ends with all it made (netplay_end); solo writes its save. The
+           game's own state, its EEPROM and the port's settings in it, comes back with the state from before the first
+           start screen (g64_title_begin). */
+        if (soloStart && port_eeprom_dirty) {
+            write_save();
+        }
+        netplay_end();
+        hold_mouse(0);
+        menu_set_open(0);
+        menu_close_windows();
+        if (firstLevel != -2) {
+            opt.level = firstLevel;
+        }
+        soloStart = 0;
+        menu_offer_leave(0);
+        soloHashDone = 0;
+        leaveToMenu = 0;
+        running = 1;
+        taskCount = 0;
+        acc = 0.0;
+        windowTicks = 0;
+        updatesRun = 0;
+        wasOriginal = 0;
+        tapPending = 0;
+        gfx_interp_set(-1.0f);
+        plog_printf("g64coopdx: back to the start screen");
+        goto menu_again;
     }
 #endif
     finish_recording();

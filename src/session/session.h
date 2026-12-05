@@ -17,7 +17,8 @@
  * (docs/discovery/netcode.md, "Encryption").
  *   start    0x43, players (u8: the game's places), level (u8), deadline (u8), flags (u8: the host's options,
  *            G64_FLAG_), present (u16: a bit for each player who is in now), start members (u16: a bit for each
- *            player who was in at the start), and for each place: glove color (u32), ball color (u32), name (16
+ *            player who was in at the start), seed (u32: the host's random number for the game; the canvas's
+ *            song comes from it), and for each place: glove color (u32), ball color (u32), name (16
  *            bytes, padded with zeros), level (u8: the level the player is in, 0 to 47, or 255 when unknown; it's for
  *            the list of players only, and never enters a game). After the start the host sends it again every second as the list of
  *            players: a player may join a game that has started, and takes a free place or the place of a player
@@ -61,7 +62,7 @@
 
 #include "../net/udp.h"
 
-#define G64_PROTOCOL 15
+#define G64_PROTOCOL 22
 /* The game's levels (0 to 47), for the list of players. */
 #define G64_SESSION_LEVELS 48
 #define G64_DEFAULT_PORT 27064
@@ -70,7 +71,10 @@
 #define G64_FLAG_NORMAL_BALL 0x01 /* the game's normal ball controls; without it, the easy ball controls */
 #define G64_FLAG_ANY_BALL 0x02    /* a glove may take any free ball; without it, only its own */
 #define G64_FLAG_ANY_WORLD 0x04   /* players may go to different worlds; without it, one world at a time */
-#define G64_FLAGS_KNOWN 0x07
+#define G64_FLAG_EDIT 0x08        /* the level editor's game: players may use the Forge's edit mode */
+#define G64_FLAG_CANVAS 0x10      /* the level editor's canvas: level 38 without its boss (src/client/canvas.h) */
+#define G64_FLAG_CANVAS_SONG 0x20 /* a save of the canvas: level 38 plays the canvas's song, chosen by the seed */
+#define G64_FLAGS_KNOWN 0x3F
 #define G64_COLOR_SET 0x1000000u
 #define G64_MODELS 8
 #define G64_NAME_MAX 16
@@ -99,7 +103,8 @@ typedef struct g64_session g64_session;
  * and 0 on a client. */
 typedef void (*g64_game_fn)(void *user, int from, const uint8_t *data, size_t len);
 
-/* A host for players players (2 to G64_SESSION_MAX_PLAYERS) on socket s. The host is player 0. */
+/* A host for players players (2 to G64_SESSION_MAX_PLAYERS) on socket s. The host is player 0. s may be NULL: the
+ * session then sends and reads nothing until g64_session_set_socket. */
 g64_session *g64_session_host(net_socket *s, int players, uint32_t rom, int level, int deadline);
 /* A player who joins the host at address to. */
 g64_session *g64_session_join(net_socket *s, const net_addr *to, uint32_t rom, const char *name);
@@ -174,6 +179,12 @@ void g64_session_pack_ready(g64_session *g);
 /* The host's options (G64_FLAG_): the host sets them before the start; a joiner gets them with the start. */
 int g64_session_flags(const g64_session *g);
 void g64_session_set_flags(g64_session *g, int flags);
+/* The host's random number for the game: the host sets it before the start; a joiner gets it with the start. */
+uint32_t g64_session_seed(const g64_session *g);
+void g64_session_set_seed(g64_session *g, uint32_t seed);
+/* On the host: the socket that the session sends on and reads from from now on. A session made with no socket
+ * (NULL) plays alone, with no network port; this call opens it to joiners later (the level editor's invite). */
+void g64_session_set_socket(g64_session *g, net_socket *s);
 /* This machine's player's glove and ball colors, before the start (0, or G64_COLOR_SET plus 0xRRGGBB). After the
  * start, every player's, by player number; the host has them as the joiners sent them. */
 void g64_session_set_colors(g64_session *g, uint32_t glove, uint32_t ball);

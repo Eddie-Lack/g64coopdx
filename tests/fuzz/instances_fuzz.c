@@ -1,5 +1,6 @@
 /* A libFuzzer target for the messages that move players between instances (src/client/imsg.c): a move, a log chunk
- * with its session events, a log acknowledgement, and a progress event. Each input goes to the four parsers. What a
+ * with its session events, a log acknowledgement, and a progress event. Each input goes to the four parsers. A move
+ * holds the session's cheat state (src/client/cheats.h), which must be one that a session can have. What a
  * parser accepts is read back in full, and a move, a chunk's events or a progress event it accepts must give the same
  * bytes when written again.
  *
@@ -9,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../src/client/cheats.h"
 #include "../../src/client/imsg.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -29,7 +31,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             m2.progress.hub_target != m.progress.hub_target || m2.progress.hub_level != m.progress.hub_level ||
             m2.progress.worlds_done != m.progress.worlds_done || memcmp(m2.colors, m.colors, sizeof m.colors) != 0 ||
             m2.session_world != m.session_world || m.session_world >= G64_NUM_WORLDS ||
-            memcmp(m2.values, m.values, sizeof m.values) != 0)
+            memcmp(m2.values, m.values, sizeof m.values) != 0 || m2.cheats != m.cheats ||
+            m2.cheats_open != m.cheats_open || (m.cheats & ~G64_CHEAT_HELD) != 0 || m.cheats_open > 1)
             abort();
     }
     if (g64_parse_log(data, size, &c) == 0) {

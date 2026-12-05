@@ -56,7 +56,7 @@ G64_ROOT := ..
 G64_SRCS := $(addprefix $(G64_ROOT)/src/,client/netplay.c client/instances.c client/imsg.c client/pack.c client/levcheck.c session/session.c session/seal.c \
             net/udp.c rollback/rollback.c rollback/engine_game.c client/sound.c client/soundout.c \
             client/fla2.c client/rombanks.c client/rombanks_game.c client/bankcheck.c client/bankranges.c \
-            client/bankranges_table.c client/packrom.c client/freecam.c)
+            client/bankranges_table.c client/packrom.c client/freecam.c client/forge.c client/cheats.c client/editcam.c client/forgelev.c client/canvas.c client/soloslots.c client/packdir.c)
 G64_OBJS := $(patsubst $(G64_ROOT)/src/%.c,$(BUILD)/g64/%.o,$(G64_SRCS))
 STUDIO_OBJS += $(G64_OBJS) $(BUILD)/src/port/g64launcher.o $(BUILD)/g64/monocypher.o
 
@@ -65,11 +65,11 @@ $(BUILD)/g64/monocypher.o: $(G64_ROOT)/third_party/monocypher/monocypher.c
 	@mkdir -p $(dir $@)
 	$(CC) $(BF_CFLAGS) -c $< -o $@
 
-$(BUILD)/src/port/g64launcher.o: src/port/g64launcher.cpp src/port/g64launcher.h src/game/g64title.h src/game/g64models.h $(G64_ROOT)/src/client/netplay.h
+$(BUILD)/src/port/g64launcher.o: src/port/g64launcher.cpp src/port/g64launcher.h src/game/g64title.h src/game/g64models.h $(G64_ROOT)/src/client/netplay.h src/port/u8file.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(HOST_CXXFLAGS) -c $< -o $@
 
-$(BUILD)/g64/%.o: $(G64_ROOT)/src/%.c $(wildcard $(G64_ROOT)/src/*/*.h)
+$(BUILD)/g64/%.o: $(G64_ROOT)/src/%.c $(wildcard $(G64_ROOT)/src/*/*.h) src/port/u8file.h
 	@mkdir -p $(dir $@)
 	$(CC) $(BF_CFLAGS) -c $< -o $@
 
@@ -81,7 +81,7 @@ G64_BUILD_H := $(BUILD)/g64/g64build.h
 G64_BUILD_LINE := \#define G64_BUILD_ID "$(G64_BUILD)"
 $(shell mkdir -p $(BUILD)/g64 && { echo '$(G64_BUILD_LINE)' | cmp -s - $(G64_BUILD_H) || echo '$(G64_BUILD_LINE)' > $(G64_BUILD_H); })
 
-$(BUILD)/g64/client/netplay.o: $(G64_ROOT)/src/client/netplay.c $(wildcard $(G64_ROOT)/src/*/*.h) $(G64_BUILD_H)
+$(BUILD)/g64/client/netplay.o: $(G64_ROOT)/src/client/netplay.c $(wildcard $(G64_ROOT)/src/*/*.h) src/port/u8file.h $(G64_BUILD_H)
 	@mkdir -p $(dir $@)
 	$(CC) $(BF_CFLAGS) -DG64_BUILD_HEADER -I$(BUILD)/g64 -c $< -o $@
 

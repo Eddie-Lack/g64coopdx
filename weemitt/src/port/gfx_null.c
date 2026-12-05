@@ -32,6 +32,15 @@ void gfx_set_memory_range(unsigned int lo, unsigned int hi) {
 void gfx_draw_frame(const GfxTask *tasks, int count, int drawableW, int drawableH) {
 }
 
+void gfx_draw_frame_begin(int drawableW, int drawableH) {
+}
+
+void gfx_draw_frame_part(const GfxTask *tasks, int count) {
+}
+
+void gfx_draw_frame_end(void) {
+}
+
 unsigned char *gfx_read_frame(int *w, int *h) {
     *w = 0;
     *h = 0;

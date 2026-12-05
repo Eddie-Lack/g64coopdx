@@ -23,5 +23,7 @@ void soundout_volumes(int master, int music, int effects);
 enum { G64_MENU_ORIGINAL = 1, G64_MENU_OFF = 2 };
 #define G64_MENU_SONG 60 /* the game's TITLE2_TRACK, which its title menu plays */
 void soundout_menu_music(int mode);
+/* Stops every effect and song: a game has ended. */
+void soundout_stop_all(void);
 
 #endif

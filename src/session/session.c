@@ -124,6 +124,7 @@ struct g64_session {
     /* The id of this machine's level pack, or zeros (g64_session_set_pack). */
     uint8_t pack[G64_PACK_ID_SIZE];
     int players, me, level, deadline, flags;
+    uint32_t seed; /* the host's random number for the game (g64_session_set_seed) */
     uint32_t lastSend, lastPing;
     /* The host: players 1 .. players - 1. A joiner: peer 0 is the host. */
     peer peers[G64_SESSION_MAX_PLAYERS];
@@ -192,6 +193,10 @@ static uint32_t pack_wait(const g64_pack_offer *o) {
 
 /* models.bin's size in an offer: 0 for none, or within its limits. */
 static int models_size_ok(size_t n) { return n == 0 || (n >= G64_PACK_MODELS_MIN && n <= G64_PACK_MODELS_LIMIT); }
+/* A pack has a level file of 8 bytes or more, or none: then it is a script alone, with a script and no models. */
+static int level_sizes_ok(size_t lev, size_t script, size_t models) {
+    return (lev >= 8 && lev <= G64_PACK_LEVEL_LIMIT) || (lev == 0 && script >= 1 && models == 0);
+}
 
 /* A color from the network: the chosen bit, 24 bits of color and a model's number, nothing else. */
 static int valid_color(uint32_t c) { return (c >> 29) == 0 && ((c >> 25) & 0xFu) < G64_MODELS; }
@@ -221,7 +226,7 @@ static void fail(g64_session *g, const char *why) {
 
 g64_session *g64_session_host(net_socket *s, int players, uint32_t rom, int level, int deadline) {
     g64_session *g;
-    if (!s || players < 2 || players > G64_SESSION_MAX_PLAYERS || level < 0 || level > 255 || deadline < 1 ||
+    if (players < 2 || players > G64_SESSION_MAX_PLAYERS || level < 0 || level > 255 || deadline < 1 ||
         deadline > 255)
         return NULL;
     g = calloc(1, sizeof *g);
@@ -270,7 +275,11 @@ void g64_session_free(g64_session *g) {
 }
 
 /* In the clear: a hello, a welcome or a refusal. */
-static void send_bytes(g64_session *g, const net_addr *to, const uint8_t *d, size_t n) { net_send(g->sock, to, d, n); }
+/* A session with no socket (g64_session_host with NULL) sends nothing. */
+static void send_bytes(g64_session *g, const net_addr *to, const uint8_t *d, size_t n) {
+    if (g->sock)
+        net_send(g->sock, to, d, n);
+}
 
 /* Sealed, to a peer whose link is made. */
 static void send_sealed(g64_session *g, peer *q, const uint8_t *d, size_t n) {
@@ -279,7 +288,7 @@ static void send_sealed(g64_session *g, peer *q, const uint8_t *d, size_t n) {
     if (!q->sealed)
         return;
     len = g64_seal_lock(&q->seal, d, n, m, sizeof m);
-    if (len)
+    if (len && g->sock)
         net_send(g->sock, &q->addr, m, len);
 }
 
@@ -290,7 +299,7 @@ static void send_welcome(g64_session *g, int p) {
 }
 
 /* The start's bytes before the players, and for each player: two colors and a name. */
-#define START_HEAD 9
+#define START_HEAD 13
 #define START_EACH (9 + NAME_MAX)
 
 /* On the host: 1 for a player who's in the game now. */
@@ -320,6 +329,7 @@ static void send_start(g64_session *g, int p) {
         members &= ~(1u << p);
     m[5] = (uint8_t)present, m[6] = (uint8_t)(present >> 8);
     m[7] = (uint8_t)members, m[8] = (uint8_t)(members >> 8);
+    put32(m + 9, g->seed);
     for (q = 0; q < g->players; q++) {
         uint8_t *e = m + START_HEAD + START_EACH * q;
         const char *name = q == 0 ? g->name : g->peers[q].name;
@@ -664,6 +674,7 @@ static void join_inner(g64_session *g, const uint8_t *d, int n, g64_game_fn on_g
                 g->level = d[2];
                 g->deadline = d[3];
                 g->flags = d[4];
+                g->seed = get32(d + 9);
                 g->state = G64_SESSION_STARTED;
             }
         }
@@ -702,8 +713,8 @@ static void join_inner(g64_session *g, const uint8_t *d, int n, g64_game_fn on_g
             for (i = 0; i < G64_PACK_ID_SIZE; i++)
                 none &= o.id[i] == 0;
             if (none ? (offer_total(&o) != 0 || n != OFFER_SIZE)
-                     : (o.manifestSize < 1 || o.manifestSize > G64_PACK_MANIFEST_LIMIT || o.levSize < 8 ||
-                        o.levSize > G64_PACK_LEVEL_LIMIT || o.scriptSize > G64_PACK_SCRIPT_LIMIT ||
+                     : (o.manifestSize < 1 || o.manifestSize > G64_PACK_MANIFEST_LIMIT ||
+                        !level_sizes_ok(o.levSize, o.scriptSize, o.modelsSize) || o.scriptSize > G64_PACK_SCRIPT_LIMIT ||
                         !models_size_ok(o.modelsSize) || !o.name[0]))
                 break;
             /* An offer of this machine's own pack isn't one: the hello said which pack it has. */
@@ -838,7 +849,7 @@ g64_session_state g64_session_poll(g64_session *g, uint32_t now, g64_game_fn on_
     int n, p;
     if (g->state == G64_SESSION_FAILED)
         return g->state;
-    while ((n = net_recv(g->sock, &from, d, sizeof d)) >= 0)
+    while (g->sock && (n = net_recv(g->sock, &from, d, sizeof d)) >= 0)
         g64_session_receive(g, &from, d, (size_t)n, now, on_game, user);
     if (g->host) {
         int joined = 1;
@@ -1052,7 +1063,7 @@ void g64_session_send_pack(g64_session *g, const g64_pack_offer *info, const uin
     g->packBytes = NULL;
     g->packSend = 1;
     if (info && bytes && info->manifestSize >= 1 && info->manifestSize <= G64_PACK_MANIFEST_LIMIT &&
-        info->levSize >= 8 && info->levSize <= G64_PACK_LEVEL_LIMIT && info->scriptSize <= G64_PACK_SCRIPT_LIMIT &&
+        level_sizes_ok(info->levSize, info->scriptSize, info->modelsSize) && info->scriptSize <= G64_PACK_SCRIPT_LIMIT &&
         models_size_ok(info->modelsSize)) {
         g->packInfo = *info;
         clean_text(g->packInfo.name, sizeof g->packInfo.name, (const uint8_t *)info->name, G64_PACK_NAME_MAX);
@@ -1212,6 +1223,15 @@ void g64_session_colors(const g64_session *g, int p, uint32_t *glove, uint32_t *
 void g64_session_set_flags(g64_session *g, int flags) {
     if (g->me == 0 && g->state == G64_SESSION_WAITING)
         g->flags = flags & G64_FLAGS_KNOWN;
+}
+uint32_t g64_session_seed(const g64_session *g) { return g->seed; }
+void g64_session_set_seed(g64_session *g, uint32_t seed) {
+    if (g->me == 0 && g->state == G64_SESSION_WAITING)
+        g->seed = seed;
+}
+void g64_session_set_socket(g64_session *g, net_socket *s) {
+    if (g->host)
+        g->sock = s;
 }
 const char *g64_session_error(const g64_session *g) { return g->error; }
 

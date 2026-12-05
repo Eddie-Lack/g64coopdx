@@ -917,7 +917,8 @@ void LoadLevel(s32 num) {
         if (gameInfo.mode == 15) {
             PrepareSong(TITLE_TRACK);
         } else {
-            PrepareSong(levelInfo[num].song);
+            /* g64coopdx: the level editor's canvas plays another level's song (g64forge.c). */
+            PrepareSong(G64LevelSong(num, levelInfo[num].song));
         }
     }
     switch (num) {
@@ -3894,6 +3895,27 @@ void G64ApplyProgress(const G64Save *save) {
     for (i = 0; i < 7; i++)
         if ((save->worldComplete >> i) & 1)
             gameInfo.worldComplete[i] = 1;
+    if (gameInfo.level != WAYROOM)
+        return;
+    for (tag = 1; tag <= 4; tag++) {
+        if (wasOpen[tag] || !G64WayRoomDoorOpen(tag) || (platform = TagToFirstPlatform(tag)) == NULL)
+            continue;
+        platform->actor.pos.y = -5000.0f;
+        InitPlanes(platform->actor.inst->obj->mesh, &platform->actor.pos, platform->actor.faces, &platform->actor.scale,
+                   &platform->actor.rotQuat, 1);
+    }
+}
+
+/* g64coopdx: the online game's held cheats change (g64cheats.c): the bits of clear go off and the bits of set come
+   on. A way room door that OPEN LEVELS opens moves away, as at the level's start. A door that it would shut stays
+   open until the level starts again. */
+void G64CheatBits(u32 clear, u32 set) {
+    s32 tag, wasOpen[5];
+    Platform *platform;
+    if (gameInfo.level == WAYROOM)
+        for (tag = 1; tag <= 4; tag++)
+            wasOpen[tag] = G64WayRoomDoorOpen(tag);
+    cheatActivated = (s32)(((u32)cheatActivated & ~clear) | set);
     if (gameInfo.level != WAYROOM)
         return;
     for (tag = 1; tag <= 4; tag++) {

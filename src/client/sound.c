@@ -57,6 +57,8 @@ struct g64_sound {
     int song, music, effects;
     unsigned starts, wrong;
     int allAudible;
+    int listenOwn;      /* the listener stands at listenPos, not at the game's camera (g64_sound_set_listener) */
+    float listenPos[3], listenYaw;
 };
 
 static float aabs(float a) {
@@ -377,6 +379,10 @@ void g64_sound_update(g64_sound *s, int me) {
         g64_sound_reset(s);
         return;
     }
+    if (s->listenOwn) {
+        memcpy(l.pos, s->listenPos, sizeof l.pos);
+        l.yaw = s->listenYaw;
+    }
     /* A table older than what was handled is another game's: start afresh. */
     if (!s->fresh && t->step + BACK < s->stepDone)
         g64_sound_reset(s);
@@ -415,4 +421,14 @@ void g64_sound_active(const g64_sound *s, int *voices, int *sources) {
         *voices += s->voices[i].handle && s->voices[i].voice;
     for (i = 0; i < SOUNDTABLE_SOURCES; i++)
         *sources += s->src[i].key != 0;
+}
+
+void g64_sound_set_listener(g64_sound *s, const float *pos, float yaw) {
+    if (!s)
+        return;
+    s->listenOwn = pos != NULL;
+    if (pos) {
+        memcpy(s->listenPos, pos, sizeof s->listenPos);
+        s->listenYaw = yaw;
+    }
 }

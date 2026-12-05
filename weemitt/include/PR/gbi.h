@@ -171,6 +171,7 @@ typedef union {
 #define G_SETFOGCOLOR 0xf8
 #define G_SETBLENDCOLOR 0xf9
 #define G_SETPRIMCOLOR 0xfa
+#define G_SETENVCOLOR 0xfb
 #define G_SETCOMBINE 0xfc
 #define G_SETTIMG 0xfd
 #define G_SETZIMG 0xfe
@@ -427,6 +428,7 @@ typedef union {
 #define G_CCMUX_TEXEL1 2
 #define G_CCMUX_PRIMITIVE 3
 #define G_CCMUX_SHADE 4
+#define G_CCMUX_ENVIRONMENT 5 /* g64coopdx: a script's colored garibs (g64mods.c) */
 #define G_CCMUX_1 6
 #define G_CCMUX_LOD_FRACTION 13
 #define G_CCMUX_0 31
@@ -437,6 +439,7 @@ typedef union {
 #define G_ACMUX_TEXEL1 2
 #define G_ACMUX_PRIMITIVE 3
 #define G_ACMUX_SHADE 4
+#define G_ACMUX_ENVIRONMENT 5
 #define G_ACMUX_0 7
 
 /* The first word holds a and c of both cycles, the second word b and d. */
@@ -476,6 +479,7 @@ typedef union {
 
 #define gDPSetBlendColor(pkt, r, g, b, a) GBI_COLOR(pkt, G_SETBLENDCOLOR, GBI_RGBA(r, g, b, a))
 #define gDPSetFogColor(pkt, r, g, b, a) GBI_COLOR(pkt, G_SETFOGCOLOR, GBI_RGBA(r, g, b, a))
+#define gDPSetEnvColor(pkt, r, g, b, a) GBI_COLOR(pkt, G_SETENVCOLOR, GBI_RGBA(r, g, b, a))
 #define gDPSetFillColor(pkt, d) GBI_COLOR(pkt, G_SETFILLCOLOR, (d))
 #define gDPSetPrimDepth(pkt, z, dz) GBI_COLOR(pkt, G_SETPRIMDEPTH, _SHIFTL(z, 16, 16) | _SHIFTL(dz, 0, 16))
 #define gDPSetPrimColor(pkt, m, l, r, g, b, a)                                                                        \

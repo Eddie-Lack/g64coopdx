@@ -465,7 +465,9 @@ int main(int argc, char **argv) {
     check(manifest("format=1\nname=A\nlevel=-1\n", &p) != 0, "a negative level is refused");
     check(manifest("format=1\nname=A\nlevel=07\n", &p) != 0, "a level with a leading zero is refused");
     check(manifest("format=1\nname=A\nlevel=1", &p) != 0, "a last line without its end is refused");
-    check(manifest("format=1\nname=A\n", &p) != 0, "a missing key is refused");
+    check(manifest("format=1\nname=A\n", &p) == 0 && p.level == -1, "a manifest without a level: a script alone");
+    check(manifest("format=1\nlevel=1\n", &p) != 0, "a missing name is refused");
+    check(manifest("name=A\nlevel=1\n", &p) != 0, "a missing format is refused");
     check(manifest("format=1\nname=A\nname=B\nlevel=1\n", &p) != 0, "a key twice is refused");
     check(manifest("format=1\nname=A\nlevel=1\nscript=x.lua\n", &p) != 0, "an unknown key is refused");
     check(manifest("format=1\nname=\nlevel=1\n", &p) != 0, "an empty name is refused");
@@ -517,6 +519,46 @@ int main(int argc, char **argv) {
         write_file(dir, "script.lua", "\x1bLua", 4);
         check(g64_pack_load(dir, NULL, &p, err, sizeof err) != 0, "a pack whose script is compiled Lua is refused");
         remove_file(dir, "script.lua");
+    }
+
+    {
+        /* A pack of a script alone: pack.txt without a level, and script.lua. No level.lev and no models.bin. */
+        static const char alone[] = "format=1\nname=A mode\n";
+        static const char script[] = "function on_frame() end\n";
+        uint8_t aloneId[G64_PACK_ID], *blob;
+        size_t blobSize = 0;
+        g64_pack q;
+        remove_file(dir, "level.lev");
+        remove_file(dir, "models.bin");
+        write_file(dir, "pack.txt", alone, strlen(alone));
+        write_file(dir, "script.lua", script, sizeof script - 1);
+        g64_pack_make_id((const uint8_t *)alone, strlen(alone), NULL, 0, (const uint8_t *)script, sizeof script - 1,
+                         NULL, 0, aloneId);
+        check(g64_pack_load(dir, NULL, &p, err, sizeof err) == 0 && p.level == -1 && !p.lev && p.levSize == 0 &&
+                  p.script && memcmp(p.id, aloneId, sizeof aloneId) == 0 && g64_pack_may_send(&p, NULL, 0, NULL, err,
+                                                                                               sizeof err) == 0,
+              "a pack of a script alone loads, and may be sent");
+        blob = g64_pack_blob(&p, &blobSize);
+        check(blob && blobSize == strlen(alone) + sizeof script - 1 &&
+                  g64_pack_from_download(blob, blobSize, strlen(alone), 0, sizeof script - 1, 0, p.id, p.name, NULL,
+                                         &q, err, sizeof err) == 0 &&
+                  !q.lev && q.level == -1 && memcmp(q.id, p.id, sizeof q.id) == 0,
+              "its bytes are pack.txt and script.lua, and a joiner reads them with the same id");
+        g64_pack_free(&q);
+        free(blob);
+        g64_pack_free(&p);
+        write_file(dir, "level.lev", lev, sizeof lev);
+        check(g64_pack_load(dir, NULL, &p, err, sizeof err) != 0 && strstr(err, "names no level") != NULL,
+              "a pack with a level file but no level is refused");
+        remove_file(dir, "level.lev");
+        remove_file(dir, "script.lua");
+        check(g64_pack_load(dir, NULL, &p, err, sizeof err) != 0, "a pack with neither a level nor a script is refused");
+        check(g64_pack_from_bytes((const uint8_t *)alone, strlen(alone), NULL, 0, (const uint8_t *)script,
+                                  sizeof script - 1, (const uint8_t *)"x", 1, NULL, 0, &p, err, sizeof err) != 0 &&
+                  strstr(err, "models.bin") != NULL,
+              "a script alone with models is refused");
+        write_file(dir, "pack.txt", good, strlen(good));
+        check(g64_pack_load(dir, NULL, &p, err, sizeof err) != 0, "a pack that names a level needs its level file");
     }
 
     /* A pack from a folder. */

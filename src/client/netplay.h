@@ -45,6 +45,10 @@ int netplay_start(const char *join, int hostPort, const char *relay, const char 
 int netplay_poll(void);
 /* Stops connecting, or leaves the game. The other players are told at once (session.h, "bye"). */
 void netplay_cancel(void);
+/* Ends an online game that netplay_begin started, and everything it made: the session, the games, the states, the pack's
+   ROM in the engine, the sound. The program goes back to the start screen after it, and the next game starts as the
+   first one did. The player's own choices stay. */
+void netplay_end(void);
 /* While connecting: a line for the player, the room's code once the relay has given one ("" before), and how many
  * players are in (on the host). */
 const char *netplay_wait_status(void);
@@ -97,6 +101,19 @@ int netplay_offer_script(void);
 size_t netplay_offer_models(void);
 void netplay_pack_answer(int yes);
 int netplay_pack_level(void);
+/* 1 when the loaded pack's level is made from one of the ROM's own levels, as a Forge save of a level of the game
+ * is. Such a pack holds game data: it plays on this machine and is never sent to another player. */
+int netplay_pack_local(const unsigned char *rom, unsigned long romSize);
+/* MODS's CHECK: the checks a host runs on its pack before it offers it, on the pack in dir, with the player's ROM:
+ * the files and the bank check of models.bin, the level file's structure, its object ids against the level's banks,
+ * the retail banks' sprites, and the rules of models.bin that need the ROM. The chosen pack doesn't change. Returns
+ * 0 with "OK" in what, or -1 with the failed check's short name in what (FILES, SCRIPT, LEVEL FILE, OBJECTS, SPRITES,
+ * MODELS or ROM) and the reason in err. */
+int netplay_check_pack(const char *dir, const unsigned char *rom, unsigned long romSize, char *what, size_t whatSize,
+                       char *err, size_t errSize);
+/* 1 when the pack in dir holds game data (a copy of a level of the ROM, or a level made from one), 0 when it doesn't,
+ * -1 when it doesn't load. */
+int netplay_pack_game_data(const char *dir, const unsigned char *rom, unsigned long romSize);
 /* The host's choice that players may go to different worlds. Without it the session is in one world at a time: a
  * portal from the hub to another world is shut while players are in a world, and opens when everyone is in the
  * hub. Call it before netplay_start; netplay_any_world gives it after the start. */
@@ -137,6 +154,9 @@ void netplay_pause_pick(int item);
 int netplay_pause_open(void);
 /* 1 when this player's glove held the ball in the frame drawn last (the mouse's clicks, weemitt's mouselook.h). */
 int netplay_holds_ball(void);
+/* This player's camera zoom step in the frame drawn last, and the three steps from the nearest to the farthest.
+   Returns 1 when C-down steps the zoom now (the mouse's wheel, weemitt's mouselook.h). */
+int netplay_camera_zoom(int *step, int order[3]);
 int netplay_pause_selection(void);
 int netplay_pause_items(void);
 const char *netplay_pause_item(int i);
@@ -178,12 +198,60 @@ int netplay_me(void);
 const char *netplay_player_name(int p);
 /* Player p's name as the program shows it: the name they typed, or "Player N" with their number (N from 1). */
 const char *netplay_display_name(int p);
+/* The other players of the last online game, by the names they had at its end (netplay_end): how many, and each one's
+   name. Empty before the first game. */
+int netplay_last_count(void);
+const char *netplay_last_name(int i);
+/* While a game waits for its players: the names of those who are in. A host knows every name, a joiner only its own.
+   Returns how many it put in names. */
+int netplay_wait_roster(const char **names, int max);
 /* 1 when player p is in the game now. Places of the game that nobody has taken, and players who left, are not. */
 int netplay_player_present(int p);
 /* The host starts the game now, with the players who are in; others join the running game while it has places.
  * netplay_set_start_alone(1) does it as soon as the host's room is ready. */
 void netplay_start_now(void);
 void netplay_set_start_alone(int on);
+/* The level editor (docs/playing-online.md, "Level editor"): a game on this machine with no network port and no
+ * input delay, started at once with this player alone, with edit mode on (the host's flag G64_FLAG_EDIT). canvas 1
+ * plays the canvas (canvas.h) and ignores level. With packDir, the game plays that pack in its level, and the
+ * player's own pack comes back after the game. relay is where netplay_invite opens a room later. Then netplay_poll
+ * as after netplay_start. Returns 0, or -1 with a message in err. */
+int netplay_start_editor(int level, int canvas, const char *packDir, const char *relay, const unsigned char *rom,
+                         size_t romSize, char *err, size_t errSize);
+/* Singleplayer's tools: a game on this machine alone, as the level editor's (no network port, no input delay, nobody
+ * else), without edit mode. A death takes no life and an exit has no end screen, as online.
+ *   NETPLAY_SINGLE_LEVELS  LEVEL SELECT: save file slot's progress, at level. No cheats: the host refuses them.
+ *   NETPLAY_SINGLE_CHEATS  CHEATS: the same, and the Cheats window may be used.
+ *   NETPLAY_SINGLE_PACK    LOAD PACK: the pack in packDir, at its level. slot is not used, and no save file is read
+ *                          or written.
+ * In the first two the session starts with the file's progress, and its progress goes back into the file after each
+ * exit and at the game's end (soloslots.h). Then netplay_poll as after netplay_start. Returns 0, or -1 with a message
+ * in err. */
+enum { NETPLAY_SINGLE_LEVELS = 1, NETPLAY_SINGLE_CHEATS, NETPLAY_SINGLE_PACK };
+int netplay_start_single(int mode, int slot, int level, const char *packDir, const unsigned char *rom, size_t romSize,
+                         char *err, size_t errSize);
+/* The mode of the game that runs or starts now, or 0. */
+int netplay_single(void);
+/* 0 when nobody may use cheats in this game (LEVEL SELECT). */
+int netplay_cheats_offered(void);
+/* Solo's six save files, as Singleplayer's LEVEL SELECT lists them: whether each has a game, its name, and its
+ * number of levels done (0 to 30). File 2 is CHOSIS, always. */
+#define NETPLAY_SAVE_FILES 6
+typedef struct {
+    int used;
+    char name[8];
+    int levels;
+} netplay_save_file;
+int netplay_save_files(netplay_save_file out[NETPLAY_SAVE_FILES]);
+/* After the start: 1 in the level editor's game (edit mode may be used), and 1 on its canvas. */
+int netplay_editor(void);
+int netplay_canvas(void);
+/* The level editor's invite: opens the game to friends through a room on the relay. netplay_can_invite says whether
+ * it may (the host, alone so far, with a relay, and a pack that may travel). netplay_inviting: 0 not asked, 1 waiting
+ * for the relay, 2 open (netplay_room_code has the code), -1 failed. */
+int netplay_can_invite(void);
+void netplay_invite(void);
+int netplay_inviting(void);
 int netplay_player_gone(int p);
 void netplay_kick(int p);
 /* Chat. netplay_chat_send sends a line (up to 80 characters) to every other player. The latest lines, oldest first,
@@ -206,6 +274,28 @@ int netplay_failed(void);
 int netplay_player_level(int p);
 /* A level's name, as g64pack levels lists it ("" for another number). */
 const char *netplay_level_name(int level);
+/* Cheats (cheats.h). The host may use them. Others may when the host lets everyone. netplay_cheats gives what the
+ * window shows, from the local game's newest frame: 1 for the host, 1 when this player may use cheats, 1 when the
+ * host lets everyone, the cheats of the game's list that are on for this player (a bit for each), and the ones held
+ * for the whole session. A spell is each player's own: player_on has each player's. netplay_cheat_name gives a cheat's name in the game's list (0 to NETPLAY_CHEATS - 1).
+ * Each of the other functions asks the host. target is a player, or -1 for everyone. netplay_cheat_send takes a
+ * level from 0 to 41, or -1 for the hub. */
+#define NETPLAY_CHEATS 26
+typedef struct {
+    int host, allowed, open;
+    unsigned on, held;
+    /* The players in this player's game (a bit for each), the cheats that are on for each of them, and the cheats
+     * that can go on for each of them now: the game refuses some in some levels, and a spell waits for the level's
+     * opening. */
+    unsigned here, player_on[16], player_usable[16];
+} netplay_cheat_view;
+const netplay_cheat_view *netplay_cheats(void);
+const char *netplay_cheat_name(int num);
+void netplay_cheat_set(int num, int on, int target);
+void netplay_cheat_send(int target, int level);
+void netplay_cheat_health(int target);
+void netplay_cheat_checkpoint(int target);
+void netplay_cheat_open(int on);
 /* The player's choice: draw each other player's name over their glove (1, the default) or not. It changes only the
  * picture. */
 void netplay_set_name_tags(int on);
@@ -213,9 +303,142 @@ int netplay_name_tags(void);
 /* Where to draw player p's name over the picture, as of the last netplay_frame: 1 and the place over their glove,
  * in the game's world, when p is another player in this player's level. Only the picture uses it. */
 int netplay_tag(int p, float *x, float *y, float *z);
-/* The level the host starts the game in, before netplay_start (a pack's test, --try-pack). The default is the
- * hub's first stage. */
+/* The level the host starts one game in, before netplay_start (a pack's test, --try-pack). -1 takes it back: the
+ * game then starts in the host's level. */
 void netplay_set_start_level(int level);
+/* The host's choice of the level the game starts in (HOST GAME's LEVEL bar, --start-level): one of the playable
+ * levels, 0 to NETPLAY_HOST_LEVELS - 1. The default is 0, the hub's first stage. Every player starts there, and a
+ * player who joins later comes into it. Call it before netplay_start. */
+#define NETPLAY_HOST_LEVELS 42
+void netplay_set_host_level(int level);
+int netplay_host_level(void);
+
+/* ---- The Forge's edit mode (forge.h, editcam.h, docs/playing-online.md, "Forge").
+ *
+ * netplay_forge_toggle switches this player between playing and editing. The window gives the edit mode's controls
+ * with netplay_forge_input, as often as it likes: pressed buttons and the mouse's motion add up until the next
+ * netplay_frame uses them. The panel reads netplay_forge_panel and acts through the netplay_forge_set functions. */
+enum {
+    NETPLAY_FORGE_PICK = 1 << 0,    /* pick the aimed object, or drop the picked one when none is aimed at */
+    NETPLAY_FORGE_DROP = 1 << 1,
+    NETPLAY_FORGE_SNAP = 1 << 2,    /* the picked object's next snap */
+    NETPLAY_FORGE_RESET = 1 << 3,   /* the picked object's turn back to none */
+    NETPLAY_FORGE_UNDO = 1 << 4,
+    NETPLAY_FORGE_REDO = 1 << 5,
+    NETPLAY_FORGE_SPEED = 1 << 6,   /* the next speed step */
+    NETPLAY_FORGE_SLOWER = 1 << 7,
+    NETPLAY_FORGE_LEFT = 1 << 8,    /* turn the picked object left, right: a step for each press with a snap */
+    NETPLAY_FORGE_RIGHT = 1 << 9,
+    NETPLAY_FORGE_PALETTE = 1 << 10, /* open or close the palette */
+    NETPLAY_FORGE_ADD = 1 << 11,     /* add the palette's chosen thing: beside the picked object, or ahead */
+    NETPLAY_FORGE_COPY = 1 << 12,    /* add a copy of the picked object beside it */
+    NETPLAY_FORGE_DELETE = 1 << 13,  /* delete the picked object */
+    NETPLAY_FORGE_LOCK = 1 << 14,    /* lock the picked object, or unlock it */
+    NETPLAY_FORGE_SAVE = 1 << 15,    /* save the level as a pack */
+    NETPLAY_FORGE_NEXT = 1 << 16,    /* the palette's next choice, and the one before */
+    NETPLAY_FORGE_PREV = 1 << 17,
+    NETPLAY_FORGE_KIND_NEXT = 1 << 18, /* the palette's next kind, and the one before */
+    NETPLAY_FORGE_KIND_PREV = 1 << 19,
+    NETPLAY_FORGE_CLOSE = 1 << 20      /* close the palette */
+};
+typedef struct {
+    float moveX, moveY;   /* the left stick or the keys: right and ahead, -1 to 1 */
+    float lookX, lookY;   /* the right stick: right and up, -1 to 1 */
+    float rise;           /* the fly camera up (1) or down (-1) */
+    float lift;           /* the picked object up (1) or down (-1) */
+    float zoom;           /* the orbit farther (1) or nearer (-1); the wheel adds whole steps */
+    int mouseX, mouseY;   /* the mouse's motion while it turns the camera */
+    unsigned pressed;     /* NETPLAY_FORGE_ buttons that went down */
+    unsigned held;        /* NETPLAY_FORGE_LEFT and NETPLAY_FORGE_RIGHT while they are down */
+    int aimMouse;         /* the pick aims at aimX, aimY (the mouse) and not at the picture's middle */
+    float aimX, aimY;     /* as fractions of the window */
+    float aspect;         /* the window's width over its height */
+    int dragX, dragY;     /* the mouse's motion while the left button is held, in thousandths of the window's height */
+    int sensitivity, invertY;
+    float saveHold;       /* how far the pad's hold for Save has come, 0 to 1 */
+} netplay_forge_controls;
+/* A mark over each object that can be picked, near enough to the edit camera. */
+#define NETPLAY_FORGE_MARKS 192
+typedef struct {
+    float at[3];
+    float radius;
+    unsigned char kind, locked;
+    unsigned char padlock; /* a player locked it */
+} netplay_forge_mark;
+/* One thing the palette offers. */
+#define NETPLAY_FORGE_CHOICES 512
+typedef struct {
+    char name[24];
+    unsigned char fits; /* the game would add it now */
+    unsigned char size; /* a platform's size class, 0 to 3 */
+    unsigned char level; /* one of the level's own platforms uses the model */
+} netplay_forge_choice;
+/* The button that a refusal belongs to. */
+enum { NETPLAY_FORGE_NO_BUTTON, NETPLAY_FORGE_AT_ADD, NETPLAY_FORGE_AT_COPY, NETPLAY_FORGE_AT_DELETE, NETPLAY_FORGE_AT_LOCK };
+typedef struct {
+    int active;         /* this player edits */
+    int waiting;        /* this player wants to edit, and the game doesn't let them yet */
+    int picked;         /* an object is picked */
+    int locked;         /* it can't be moved */
+    int turnable;
+    int kind;           /* 0 platform, 1 enemy, 2 garib, 3 pick-up */
+    char name[24];
+    float pos[3];       /* its anchor, as the edits set it */
+    float yaw;          /* in degrees, 0 to 360 */
+    int snap;           /* in degrees; 0 is off */
+    float speed;        /* the speed step's factor */
+    int undo, redo;     /* steps that can be undone, and done again */
+    int refused;        /* 1 for two seconds after an undo or redo that the host refused */
+    int busy;           /* an edit waits for the host */
+    int aimMouse;       /* the pick aims at the mouse, not at the picture's middle */
+    int haveAim, havePicked; /* the rings: the aimed object's place and size, and the picked one's */
+    float aim[3], aimRadius, pickedAt[3], pickedRadius;
+    float pickedFront[3]; /* a point ahead of the picked object, in the way it faces, when it can turn */
+    int haveFront;
+    int haveRefused;     /* for two seconds after a refused undo or redo: the object's place and size */
+    float refusedAt[3], refusedRadius;
+    int missedPick;      /* for half a second after a pick that found nothing: where in the window, as fractions */
+    float missX, missY;
+    float right[3];      /* the edit camera's right, for the size of a ring in the picture */
+    int padlock;         /* a player locked the picked object: nobody changes it until it is unlocked */
+    int deletable;       /* the picked object can be deleted */
+    int copyable;        /* a copy of it can be added now */
+    int editRefused;     /* for two seconds after an add, a copy, a delete or a lock that wasn't carried out: its
+                            button (NETPLAY_FORGE_AT_ADD and the others), else 0 */
+    int palette;         /* the palette is open */
+    int paletteKind;     /* the kind it shows: 0 platform, 1 enemy, 2 garib, 3 pick-up */
+    int paletteChoice;   /* the chosen row */
+    int paletteCount;
+    const netplay_forge_choice *choices;
+    int saved;           /* for two seconds after a save: 1 the pack was written, -1 it wasn't */
+    char saveName[33];   /* the pack's name for the next save */
+    int saveExists;      /* a saved pack has this name: a save writes over it */
+    float saveHold;      /* how far the pad's hold for Save has come, 0 to 1 */
+    int marks;
+    netplay_forge_mark mark[NETPLAY_FORGE_MARKS];
+} netplay_forge_view;
+void netplay_forge_toggle(void);
+int netplay_forge_active(void);
+/* 1 while this player wants to edit and the game doesn't let them yet (the level's opening, a death). */
+int netplay_forge_waiting(void);
+void netplay_forge_input(const netplay_forge_controls *in);
+const netplay_forge_view *netplay_forge_panel(void);
+/* From the panel: the picked object to a place, to a turn in degrees, its snap in degrees. */
+void netplay_forge_set_place(float x, float y, float z);
+void netplay_forge_set_yaw(float degrees);
+void netplay_forge_set_snap(int degrees);
+/* A press of NETPLAY_FORGE_ buttons from the panel. */
+void netplay_forge_press(unsigned buttons);
+/* From the panel: the palette's kind and row, and the name of the pack that a save writes (1 to 32 printable ASCII
+   characters; another name is not taken). */
+void netplay_forge_palette_choose(int kind, int row);
+/* The Forge's back sides: the panel's choice (on at first, kept while the program runs), and whether the frame drawn
+   last is an edit view with it on. Only the picture changes: faces that the game culls from behind show see-through
+   (weemitt's gfx_set_back_faces). Play mode never has them. */
+void netplay_forge_set_back_sides(int on);
+int netplay_forge_back_sides(void);
+int netplay_forge_back_faces(void);
+void netplay_forge_set_save_name(const char *name);
 
 #ifdef __cplusplus
 }

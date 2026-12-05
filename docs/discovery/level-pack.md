@@ -43,13 +43,24 @@ no empty line, no comment, no other key.
 | --- | --- |
 | `format` | `1` |
 | `name` | 1 to 32 printable ASCII characters |
-| `level` | the level whose place the pack's level takes: 0 to 47 (weemitt's `enum Level`), with no leading zero |
+| `level` | the level whose place the pack's level takes: 0 to 47 (weemitt's `enum Level`), with no leading zero. Left out in a pack of a script alone (below) |
 
 The file is 1,024 bytes at most.
 
     format=1
     name=My first level
     level=10
+
+### A pack of a script alone
+
+A pack whose `pack.txt` has no `level` line is a script alone. It has `script.lua`, and no `level.lev` or
+`models.bin`. Its script plays in the game's own levels: it makes a game mode, such as `packs/flood` and
+`packs/clones`. The reader refuses such a pack with a `level.lev`, with a `models.bin`, or without a script. A
+pack that names a level must have its `level.lev`. In the code its level is -1 and its `lev` is NULL. The host's
+offer has a level file of size 0 (protocol 22). `g64pack make DIR --name NAME --script FILE` makes one.
+
+    format=1
+    name=Flood
 
 The manifest is a list of keys and not JSON. A list of keys needs a parser of some twenty lines, which is easier to
 make safe for bytes from the network.
@@ -102,12 +113,34 @@ that the file names from the player's own ROM ([model-banks.md](model-banks.md),
 bank needs the texture banks of all its sprites: the font's (bank 10), GENERIC (bank 2), the level's own, or retail
 texture banks that the file names. The client refuses a pack that lacks one.
 
+## Packs that the Forge saves
+
+The Forge ([playing-online.md](../playing-online.md#forge)) saves the level a player edits as a pack: `g64_pack_make`
+and `g64_pack_save` in `src/client/pack.c`, with the level file from `src/client/forgelev.c`. The level file is the
+level's own file with the edits' changes.
+
+- A turned platform is written with a LANDROT token after its PLATFORM token. g64coopdx's parser gives a LANDROT
+  that follows a platform's token to that platform (`ParseTokenPlatformTurn` in `weemitt/src/game/parse.c`). The
+  original game gave every LANDROT to the last landscape piece. None of the ROM's 48 levels has a LANDROT after a
+  platform. The structure check allows the token there.
+- **A level file made from one of the ROM's levels is game data and never travels.** `g64_pack_rom_derived` counts
+  the level file's tokens that place something: tokens with 12 bytes of fields or more, without PLATFORM tokens and
+  enemy instructions, which two levels may share. The file is made from a ROM level when at least 16 of them are
+  tokens of that level, byte for byte, and they are half of the file's own such tokens or more.
+  `g64_pack_may_send` refuses such a pack, as it refuses a pack whose level file is a ROM level's. The pack plays on
+  the machine that has it.
+- **A save of the canvas has `canvas.txt` in its folder.** The file holds one line of text and no game data. With it, a
+  pack of level 38 plays a song chosen by the session's seed, as the canvas does (`canvas_pack` in
+  `src/client/netplay.c`). The pack's id, the pack tool and a host's offer don't read it. Only the host reads it. The
+  host's session flag `G64_FLAG_CANVAS_SONG` then gives the song to every machine, also to a joiner whose copy of the
+  pack has no `canvas.txt`.
+
 ## The pack's id
 
 The id is the first 16 bytes of the BLAKE2b hash (32 bytes of output, no key) of the pack's canonical form:
 
 1. the text `g64pack 1` and a zero byte;
-2. for `pack.txt`, then `level.lev`, then `script.lua` and `models.bin` if the pack has them: the file's name and a
+2. for `pack.txt`, then `level.lev`, `script.lua` and `models.bin` if the pack has them: the file's name and a
    zero byte, the file's length (4 bytes, little-endian), and the file's bytes.
 
 A pack without `models.bin` has the same id as before the file was part of the format.
