@@ -87,8 +87,15 @@ Nothing tears a game down. The work goes in this order.
 - **CONTINUE and NEW GAME.** Both are vanilla SOLO, the game as it is. CONTINUE goes on with the file played last,
   at once: the start screen presses CONTINUE and the file's slot in the game's own file select
   (`G64SoloContinue`, weemitt/src/game/g64solo.c). Its value is that file's name. It is gray until a file
-  has been played. NEW GAME opens the game's file select, where a new game starts and any file can be picked. The
-  file played last is kept in `solo-last.txt` (1 to 6). Solo, LEVEL SELECT and CHEATS write it.
+  has been played. NEW GAME presses the game's own NEW GAME in its file select (`G64SoloNewGame`): the glove goes to
+  the first empty file, and the player picks the file and types the name. The file played last is kept in
+  `solo-last.txt` (1 to 6). Solo, LEVEL SELECT and CHEATS write it.
+- **Solo's way back and sound.** Solo skips the game's title menu. When the game would start it again (B on the file
+  select's bars, or QUIT GAME in the game's pause menu), solo goes back to the start screen as Leave does
+  (`G64SoloBack`). Solo plays the game's music and effects through the online game's sound reader and sound player
+  (`netplay_solo_sound_begin`, `netplay_solo_sound_frame`), with the player's volumes; `--no-sound` turns it off.
+  The skip sets the game's master volumes where the title menu would leave them. The sound table's recording
+  doesn't change solo's game: its memory hash is the same with and without it.
 - **LEVEL SELECT.** Its page SAVE FILE lists the six files of solo's save, `eeprom-solo.bin`, with each file's levels
   done ("12/30"). An empty file is gray. CHOSIS is always there. The page opens on the file played last. Then the
   level page lists the levels as EDIT LEVEL does, without Space boss 2 (39). On CHOSIS, Crystal cave (8) goes on to the
