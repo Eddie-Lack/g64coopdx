@@ -103,8 +103,8 @@ In short, the check refuses these:
   integer, which overflows past 32768. The actor's own position and scale come from the level file, and add to this
   sum.
 - A rotation key that is not near unit length: its squared length is not 0.5 to 2. A rotation key is a quaternion
-  that turns an object. Glovebox's model converter writes a key of all zeros today. The game turns it into a matrix of
-  NaN values (not-a-number). Glovebox's pack export writes the identity key, (0, 0, 0, 1), in its place.
+  that turns an object. Earlier versions of Glovebox's model converter wrote a key of all zeros. The game turns it
+  into a matrix of NaN values (not-a-number). Glovebox now writes the identity key, (0, 0, 0, 1).
 
 With the player's ROM, the client also refuses:
 
@@ -439,8 +439,8 @@ Why a test was needed:
   of the matrix is then NaN.
 - `guMtxF2L` (weemitt's gu.c) turns each entry times 65536 into a 32-bit integer. For NaN, C leaves that undefined.
   Both 64-bit builds give 0x80000000 today, so a NaN entry becomes -32768.
-- Glovebox's model converter writes a key of all zeros today. The bank check refuses it, and the pack export writes the
-  identity key in its place. The test also measures the zero key.
+- Earlier versions of Glovebox's model converter wrote a key of all zeros. The bank check refuses it, and
+  `tests/net/bankcheck_test.c` tests the refusal. Glovebox now writes the identity key.
 
 Which actors read the key:
 
@@ -487,11 +487,12 @@ likely reason is in parse.c: it calls no `InitPlatformInfo` for these planks.
 So their collision radius stays 0, and their faces never get the normals that `RecalculatePlatformInfo` keeps for
 a platform with no motion and no rotation.
 
-There are two variants of the pack:
+The decision used two variants of the pack:
 
-- Variant I has the identity key. The bank check accepts it.
-- Variant Z has keys of all zeros. The bank check refuses it. The test loads it anyway, by setting the game's pack
-  globals directly. This is a measurement only. Its results don't fail `make models`.
+- Variant I has the identity key. The bank check accepts it. This is the test that `make models` runs today.
+- Variant Z had keys of all zeros. The bank check refuses it. The test loaded it anyway, by setting the game's pack
+  globals directly. It was a measurement only. It was taken out of the test in December 2026, once the decision was
+  made. The record below is from the run that decided.
 
 Platforms are allowed if variant I gives equal output on Linux and under Wine in every case, and every save and load
 gives equal hashes. This rule is stricter than the owner's. The result on one machine, under Wine 64-bit:
