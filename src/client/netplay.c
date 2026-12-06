@@ -908,7 +908,10 @@ static int joiner_pack(void) {
             const char *idWhy;
             size_t at = 0;
             int rule = 0;
-            idWhy = baseRom ? g64_pack_check_ids_rom(&got, baseRom, baseRomSize, &rule, &at) : "there's no ROM";
+            /* A pack of a script alone has no level file, and so no object ids. */
+            idWhy = got.lev == NULL ? NULL
+                    : baseRom      ? g64_pack_check_ids_rom(&got, baseRom, baseRomSize, &rule, &at)
+                                   : "there's no ROM";
             if (idWhy) {
                 g64_pack_free(&got);
                 if (rule == 2)
