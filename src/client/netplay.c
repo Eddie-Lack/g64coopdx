@@ -3474,15 +3474,6 @@ int netplay_frame(uint16_t buttons, int8_t stickX, int8_t stickY, void *tasks, i
             netplay_kick(1);
         }
     }
-    {
-        /* For tests: G64_TEST_CHAT is a line that this player says at frame 300. */
-        static int said;
-        const char *say = said ? NULL : getenv("G64_TEST_CHAT");
-        if (say && g64_iclient_frame(iclient) >= 300) {
-            said = 1;
-            netplay_chat_send(say);
-        }
-    }
     measure_corrections();
     memset(&in, 0, sizeof in);
     /* The menu's own button never comes from the controller. */

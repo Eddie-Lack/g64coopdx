@@ -591,9 +591,9 @@ crossbuild-build: headless
 crossbuild: crossbuild-build
 	python3 tests/rom/crossbuild.py
 
-# SOLO keeps its save: the online program plays alone, saves, quits and starts again, on Linux and under Wine. Also
-# Singleplayer's CONTINUE and NEW GAME, the way back to the start screen, and solo's sound. It runs in a window under
-# Xvfb (needs the ROM and xvfb-run).
+# Solo keeps its save: the online program plays alone, saves, quits and starts again, on Linux and under Wine. Also
+# LEVEL SELECT and CHEATS, which write a file's progress back, Singleplayer's CONTINUE and NEW GAME, the way back to the
+# start screen, and solo's sound. It runs in a window under Xvfb (needs the ROM and xvfb-run).
 solosave: client
 	$(WEEMITT) studio-windows64
 	cp weemitt/deps/SDL2-mingw/x86_64-w64-mingw32/bin/SDL2.dll weemitt/build/studio-windows64/
@@ -602,14 +602,16 @@ solosave: client
 	    --wine $(WINE64)
 
 # The online program from its start screen, under Xvfb, through a lobby on this machine: the wait pages' lines, chat
-# typed in a game that the start screen started, a removed player, and a host who leaves (needs the ROM, Xvfb and
-# xdotool). Linux only.
+# typed in a game that the start screen started, a removed player, a host who leaves, a pack alone, the questions
+# before a player leaves, full screen, and the start screen's glove and music (needs the ROM, Xvfb and xdotool). Linux
+# only.
 startscreen: client server
 	python3 tests/rom/startscreen.py --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby
 
-# The start screen's menu under Xvfb, through a lobby on this machine: every page with a picture, solo and a hosted
-# game left back to the menu, EXIT, and ten rounds of host, solo and join with equal hashes and no growth in memory
-# (needs the ROM and xdotool). Linux only. MENU_SHOTS=DIR keeps the pictures.
+# The start screen's menu under Xvfb, through a lobby on this machine: every page, EXIT, ten rounds of host, NEW GAME
+# and join with equal hashes and no growth in memory, the level editor, SINGLEPLAYER's tools, MODS and the mouse
+# (needs the ROM and xdotool). Linux only. MENU_SHOTS=DIR takes a picture of each page and keeps them in DIR; it also
+# adds a listed game's host and joiner.
 menu: client server
 	python3 tests/rom/menu.py --exe weemitt/build/studio64/weemitt-studio --lobby build/lobby $(if $(MENU_SHOTS),--shots $(MENU_SHOTS))
 

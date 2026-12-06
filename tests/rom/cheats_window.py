@@ -55,6 +55,12 @@ def shot(display, wid, name):
                        env=dict(os.environ, DISPLAY=display), stderr=subprocess.DEVNULL)
 
 
+def settle(seconds):
+    """A wait for the window to draw before a picture: only with --shots."""
+    if SHOTS:
+        time.sleep(seconds)
+
+
 def xdo(display, *words):
     subprocess.run(["xdotool"] + list(words), env=dict(os.environ, DISPLAY=display), stderr=subprocess.DEVNULL)
 
@@ -142,7 +148,7 @@ def start_level(args, work, display):
                 saved = len(lines) >= 4 and lines[3].strip() == "10"
             time.sleep(0.2)
         ok &= check(saved, "the LEVEL bar's choice is in options.txt")
-        time.sleep(0.6)
+        settle(0.6)
         shot(display, window_of(host.proc.pid, display), "host-game-level")
         m = host.wait_for(r"Room code: ([A-Z0-9]{6})", 60)
         if not m:
@@ -212,7 +218,7 @@ def cheats(args, work, display):
             return check(False, "both programs have a window")
         ok &= check(wait_state(joiner, lambda s: s[3] == 0) and wait_state(host, lambda s: s[3] == 1),
                     "the host may use cheats, the joiner may not")
-        time.sleep(1)
+        settle(1)
         shot(display, hwid, "cheats-host-0")
         shot(display, jwid, "cheats-joiner-0-disabled")
         # The joiner clicks LOW GRAVITY and the host's switch: nothing may change.
@@ -231,7 +237,7 @@ def cheats(args, work, display):
         click(display, host, hwid, "unlock")
         ok &= check(wait_state(host, lambda s: s[1] == 0x3000040) and wait_state(joiner, lambda s: s[1] == 0x3000040),
                     "the host's Unlock all levels holds for both")
-        time.sleep(0.5)
+        settle(0.5)
         shot(display, hwid, "cheats-host-1-on")
         shot(display, jwid, "cheats-joiner-1-shown")
         # The host lets everyone. The joiner turns on BIG BALL.
@@ -241,7 +247,7 @@ def cheats(args, work, display):
         click(display, joiner, jwid, "cheat 9")
         ok &= check(wait_state(host, lambda s: s[0] & 0x200) and wait_state(joiner, lambda s: s[0] & 0x200),
                     "the joiner's BIG BALL is on for both")
-        time.sleep(0.5)
+        settle(0.5)
         shot(display, jwid, "cheats-joiner-2-allowed")
         # The joiner can't take the switch back.
         click(display, joiner, jwid, "everyone")
